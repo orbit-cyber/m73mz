@@ -11,6 +11,8 @@ The window is designed to be easy for anyone to use: a big status banner on the 
 | Virus scan | ClamAV (`freshclam`, `clamscan`) | Update the virus list, scan your files or a folder you choose, optionally move harmful files to a safe place |
 | Spyware check | `rkhunter`, `chkrootkit` | Check for rootkits, backdoors and local exploits |
 | My website | built-in Python HTTP server | Show a folder of static website files to other devices at home, open it in the browser, or copy the address for another device |
+| Minecraft plugins | Modrinth API | Search plugins that work with your server's Minecraft version, install one with a click, switch installed plugins on or off, and remove them |
+| Players | RCON and the server files | See who is online with their gamemode and ping, see who is whitelisted or an operator, and whitelist, op, kick, ban or unban a player by name |
 
 Privileged actions go through `pkexec`/Polkit, so the app never runs as root and Debian shows its normal password prompt each time.
 
@@ -43,6 +45,7 @@ Debian 12 (bookworm) or newer with a desktop session that has a Polkit agent (GN
 - Technical output stays hidden under **Show details** on each page.
 - The firewall page shows **advanced settings** only when you ask for them.
 - **Quarantine** moves infected files to `/var/lib/m73mz/quarantine`. Delete them from there only when you are sure you do not need them.
+- **Minecraft plugins** go into `<server folder>/plugins`. Switching a plugin off renames its `.jar` to `.jar.disabled`; changed plugins are flagged "restart the server to apply".
 - `rkhunter` checks can take a minute or two and print only warnings; `[exit code 0]` with no warnings means nothing was flagged.
 - Without a Polkit agent the privileged buttons fail with a pkexec error in the log; run the app in a normal desktop session or install a Polkit authentication agent.
 

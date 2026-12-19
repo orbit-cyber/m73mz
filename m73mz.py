@@ -70,6 +70,9 @@ def make_styles(root):
     style.map("Nav.TButton", background=[("active", "#dbe6f3")])
     style.configure("NavActive.TButton", font=FONT_BOLD, padding=(16, 14), anchor="w",
                     relief="flat", background="#d0e0f5")
+    style.configure("Treeview", font=FONT_SMALL, rowheight=26, background=CARD_BG,
+                    fieldbackground=CARD_BG, foreground=TEXT)
+    style.configure("Treeview.Heading", font=("DejaVu Sans", 10, "bold"), background="#dde5ee")
 
 
 class LogView(ttk.Frame):
@@ -203,14 +206,17 @@ class BasePage(ttk.Frame):
             self.details_btn.configure(text="Show details")
         self._details_shown = bool(show)
 
-    def run_job(self, work, buttons, busy_text, on_finish=None):
+    def run_job(self, work, buttons, busy_text, on_finish=None, on_error=None):
         self.log.clear()
         self.set_status(busy_text, "info")
         all_buttons = list(buttons) + [self.details_btn]
 
         def error(exc):
             self.show_details(True)
-            self.set_status("Something went wrong. Look at the details below, or ask for help.", "bad")
+            if on_error is not None:
+                on_error(exc)
+            else:
+                self.set_status("Something went wrong. Look at the details below, or ask for help.", "bad")
 
         Job(self, self.log, all_buttons, work, on_finish=on_finish, on_error=error).start()
 
@@ -717,6 +723,454 @@ class WebsitePage(BasePage):
         self.after(150, self._drain)
 
 
+class MinecraftPage(BasePage):
+    """Plugin management for the Minecraft server: browse Modrinth, install, switch and remove jars."""
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Minecraft plugins",
+                         "Find plugins for your Minecraft server, add them with one click, "
+                         "and switch them on or off.")
+        self._browser_files = []  # the Modrinth search results shown in the list
+        self._installed_rows = []
+        self._changed = set()  # plugin filenames changed here that need a server restart
+
+        row1 = ttk.Frame(self.body)
+        row1.grid(row=0, column=0, sticky="ew")
+        ttk.Label(row1, text="Server folder:").grid(row=0, column=0)
+        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
+        self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
+        self.browse_btn.grid(row=0, column=2)
+        row1.columnconfigure(1, weight=1)
+
+        row2 = ttk.Frame(self.body)
+        row2.grid(row=1, column=0, sticky="w", pady=(12, 0))
+        ttk.Label(row2, text="Minecraft version:").grid(row=0, column=0)
+        self.version_var = tk.StringVar(value=be.detect_minecraft_version(self.folder_var.get()) or "")
+        self.version_entry = ttk.Entry(row2, textvariable=self.version_var, width=10)
+        self.version_entry.grid(row=0, column=1, padx=(10, 16))
+        self.find_btn = ttk.Button(row2, text="Find version", command=self.find_version)
+        self.find_btn.grid(row=0, column=2)
+
+        ttk.Label(self.body, text="Find a plugin", font=SECTION_FONT).grid(
+            row=2, column=0, sticky="w", pady=(14, 4))
+        row3 = ttk.Frame(self.body)
+        row3.grid(row=3, column=0, sticky="ew")
+        ttk.Label(row3, text="Search:").grid(row=0, column=0)
+        self.query_var = tk.StringVar(value="")
+        self.query_entry = ttk.Entry(row3, textvariable=self.query_var)
+        self.query_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.query_entry.bind("<Return>", lambda _event: self.search())
+        self.search_btn = ttk.Button(row3, text="Search", command=self.search)
+        self.search_btn.grid(row=0, column=2)
+        row3.columnconfigure(1, weight=1)
+
+        self.results = tk.Listbox(self.body, height=4, font=FONT_SMALL, activestyle="none",
+                                  exportselection=False)
+        self.results.grid(row=4, column=0, sticky="nsew", pady=(6, 0))
+        self.results.bind("<<ListboxSelect>>", lambda _event: self._show_selected_plugin())
+        self.body.rowconfigure(4, weight=1)
+
+        self.detail_var = tk.StringVar(value="Search for a plugin, then choose one from the list.")
+        ttk.Label(self.body, textvariable=self.detail_var, wraplength=680,
+                  justify="left").grid(row=5, column=0, sticky="w", pady=(6, 0))
+        self.install_btn = ttk.Button(self.body, text="Install selected plugin", style="Big.TButton",
+                                      command=self.install_selected)
+        self.install_btn.grid(row=6, column=0, sticky="w", pady=(8, 0))
+
+        ttk.Label(self.body, text="Installed plugins", font=SECTION_FONT).grid(
+            row=7, column=0, sticky="w", pady=(14, 4))
+        self.installed = tk.Listbox(self.body, height=4, font=FONT_SMALL, activestyle="none",
+                                    exportselection=False)
+        self.installed.grid(row=8, column=0, sticky="nsew", pady=(0, 6))
+        self.installed.bind("<<ListboxSelect>>", lambda _event: self._update_installed_buttons())
+        self.body.rowconfigure(8, weight=1)
+
+        row9 = ttk.Frame(self.body)
+        row9.grid(row=9, column=0, sticky="w")
+        self.enable_btn = ttk.Button(row9, text="Switch on", command=lambda: self.set_selected(True),
+                                     state="disabled")
+        self.enable_btn.grid(row=0, column=0)
+        self.disable_btn = ttk.Button(row9, text="Switch off",
+                                      command=lambda: self.set_selected(False), state="disabled")
+        self.disable_btn.grid(row=0, column=1, padx=(8, 0))
+        self.remove_btn = ttk.Button(row9, text="Remove", command=self.remove_selected,
+                                     state="disabled")
+        self.remove_btn.grid(row=0, column=2, padx=(8, 0))
+        self.refresh_btn = ttk.Button(row9, text="Refresh list", command=self.refresh_installed)
+        self.refresh_btn.grid(row=0, column=3, padx=(8, 0))
+        self._job_running = False
+
+        self.set_status("Search for a plugin above, or look at the plugins already in your "
+                        "server.", "info")
+        self.refresh_installed()
+
+    def on_show(self):
+        self.refresh_installed()
+
+    def _job_buttons(self):
+        buttons = [self.find_btn, self.search_btn, self.install_btn, self.refresh_btn]
+        buttons += [b for b in (self.enable_btn, self.disable_btn, self.remove_btn)
+                    if not b.instate(["disabled"])]
+        return buttons
+
+    def _start_network_job(self, work, busy_text, on_finish, on_error):
+        self._job_running = True
+
+        def finish(result):
+            self._job_running = False
+            on_finish(result)
+
+        def failed(exc):
+            self._job_running = False
+            on_error(exc)
+
+        self.run_job(work, self._job_buttons(), busy_text, on_finish=finish, on_error=failed)
+
+    def _server_folder(self):
+        return os.path.expanduser(self.folder_var.get().strip() or "~")
+
+    def _version(self):
+        return self.version_var.get().strip()
+
+    def browse(self):
+        initial = self._server_folder()
+        if not os.path.isdir(initial):
+            initial = os.path.expanduser("~")
+        chosen = filedialog.askdirectory(initialdir=initial, title="Choose your Minecraft server folder")
+        if chosen:
+            self.folder_var.set(chosen)
+            self.find_version()
+
+    def find_version(self):
+        self.log.clear()
+        version = be.detect_minecraft_version(self._server_folder())
+        self.refresh_installed()
+        if version:
+            self.version_var.set(version)
+            self.set_status(f"Found Minecraft {version} in that server folder.", "ok")
+        else:
+            self.set_status("Could not read the server version. Type it in the box yourself, "
+                            "for example 1.21.1.", "warn")
+
+    def search(self):
+        version = self._version()
+        if not version:
+            self.set_status("Type the Minecraft version of your server first, for example 1.21.1.",
+                            "warn")
+            return
+        query = self.query_var.get().strip()
+        self._start_network_job(lambda emit: be.modrinth_search_plugins(query, version, emit),
+                                "Searching for plugins… Please wait.",
+                                self._search_done, self._search_failed)
+
+    def _search_done(self, hits):
+        if hits is None:
+            return
+        self._browser_files = hits or []
+        self.results.delete(0, "end")
+        for hit in self._browser_files:
+            self.results.insert("end", f"{hit['title']}  —  {hit['downloads']:,} downloads")
+        self._update_installed_buttons()
+        if not self._browser_files:
+            self.detail_var.set("No plugins were found for that search and Minecraft version.")
+            self.set_status("No plugins were found. Try different words, or check the version.", "info")
+            return
+        self.detail_var.set("Choose a plugin from the list to read about it.")
+        self.set_status(f"Found {len(self._browser_files)} plugin(s). Choose one and press "
+                        "“Install selected plugin”.", "ok")
+
+    def _search_failed(self, exc):
+        self.set_status("The search did not work. Check your internet connection, then try again.",
+                        "bad")
+        self.detail_var.set(str(exc))
+        self._update_installed_buttons()
+
+    def _show_selected_plugin(self):
+        selection = self.results.curselection()
+        if not selection or selection[0] >= len(self._browser_files):
+            return
+        hit = self._browser_files[selection[0]]
+        self.detail_var.set(f"{hit['title']}: {hit['description']}")
+
+    def install_selected(self):
+        selection = self.results.curselection()
+        if not selection or selection[0] >= len(self._browser_files):
+            self.set_status("Choose a plugin from the list first.", "warn")
+            return
+        version = self._version()
+        if not version:
+            self.set_status("Type the Minecraft version of your server first, for example 1.21.1.",
+                            "warn")
+            return
+        hit = self._browser_files[selection[0]]
+        folder = self._server_folder()
+        self._start_network_job(
+            lambda emit: be.install_modrinth_plugin(hit["id"], version, folder, emit),
+            f"Installing {hit['title']}… Please wait.",
+            lambda name: self._install_done(name, hit["title"]),
+            self._install_failed)
+
+    def _install_failed(self, exc):
+        self._update_installed_buttons()
+        self.set_status(f"The plugin could not be installed: {exc}", "bad")
+
+    def _install_done(self, filename, title):
+        if not filename:
+            self._update_installed_buttons()
+            return
+        self._changed.add(filename)
+        self.refresh_installed()
+        self.set_status(f"{title} was installed. Restart the Minecraft server to use it.", "ok")
+
+    def refresh_installed(self):
+        self.installed.delete(0, "end")
+        self._installed_rows = be.list_installed_plugins(self._server_folder())
+        for item in self._installed_rows:
+            mark = "on" if item["enabled"] else "off"
+            line = f"[{mark}] {item['name']}"
+            if item["filename"] in self._changed:
+                line += "  — restart the server to apply"
+            self.installed.insert("end", line)
+        self._update_installed_buttons()
+
+    def _selected_installed(self):
+        selection = self.installed.curselection()
+        if not selection or selection[0] >= len(self._installed_rows):
+            return None
+        return self._installed_rows[selection[0]]
+
+    def _update_installed_buttons(self):
+        item = self._selected_installed()
+        busy = self._job_running or item is None
+        self.enable_btn.state(["!disabled"] if not busy and not item["enabled"] else ["disabled"])
+        self.disable_btn.state(["!disabled"] if not busy and item["enabled"] else ["disabled"])
+        self.remove_btn.state(["!disabled"] if not busy else ["disabled"])
+
+    def set_selected(self, enabled):
+        item = self._selected_installed()
+        if item is None:
+            return
+        try:
+            new_name = be.set_plugin_enabled(self._server_folder(), item["filename"], enabled)
+        except Exception as exc:
+            self.set_status(f"Could not change {item['name']}: {exc}", "bad")
+            return
+        self._changed.discard(item["filename"])
+        self._changed.add(new_name)
+        self.refresh_installed()
+        word = "switched on" if enabled else "switched off"
+        self.set_status(f"{item['name']} was {word}. Restart the Minecraft server to apply it.", "ok")
+
+    def remove_selected(self):
+        item = self._selected_installed()
+        if item is None:
+            return
+        if not messagebox.askyesno("Remove plugin?",
+                                   f"Remove {item['name']} from the server?\n\n"
+                                   "Its settings in the plugins folder stay unless you delete them."):
+            return
+        try:
+            be.remove_plugin(self._server_folder(), item["filename"])
+        except Exception as exc:
+            self.set_status(f"Could not remove {item['name']}: {exc}", "bad")
+            return
+        self._changed.discard(item["filename"])
+        self.refresh_installed()
+        self.set_status(f"{item['name']} was removed. Restart the Minecraft server to apply it.",
+                        "ok")
+
+
+class PlayersPage(BasePage):
+    """Who is on the Minecraft server and changing what players may do, over RCON."""
+
+    ACTIONS = [
+        ("whitelist_add", "Whitelist add", "was added to the whitelist"),
+        ("whitelist_remove", "Whitelist remove", "was removed from the whitelist"),
+        ("op", "Make operator", "is now an operator"),
+        ("deop", "Remove operator", "is no longer an operator"),
+        ("kick", "Kick", "was kicked"),
+        ("ban", "Ban", "was banned"),
+        ("unban", "Unban", "was unbanned"),
+    ]
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Players",
+                         "See who is on your Minecraft server, who is allowed to join, and "
+                         "change a player. Changes go to the running server over RCON.")
+        self._refreshing = False
+        self._busy = False
+        self._buttons = []
+
+        row1 = ttk.Frame(self.body)
+        row1.grid(row=0, column=0, sticky="ew")
+        ttk.Label(row1, text="Server folder:").grid(row=0, column=0)
+        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
+        self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
+        self.browse_btn.grid(row=0, column=2)
+        row1.columnconfigure(1, weight=1)
+
+        head = ttk.Frame(self.body)
+        head.grid(row=1, column=0, sticky="w", pady=(16, 4))
+        ttk.Label(head, text="On the server right now", font=SECTION_FONT).grid(row=0, column=0)
+        self.refresh_btn = ttk.Button(head, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=1, padx=(12, 0))
+
+        self.online = ttk.Treeview(self.body, columns=("name", "gamemode", "ping"),
+                                   show="headings", height=5, selectmode="browse")
+        for column, heading in (("name", "Player"), ("gamemode", "Gamemode"), ("ping", "Ping")):
+            self.online.heading(column, text=heading)
+        self.online.column("name", width=240)
+        self.online.column("gamemode", width=160)
+        self.online.column("ping", width=120)
+        self.online.grid(row=2, column=0, sticky="nsew")
+        self.online.bind("<Double-1>", self._use_selected)
+
+        self.online_var = tk.StringVar(value="Open this page to see who is online.")
+        ttk.Label(self.body, textvariable=self.online_var, style="Muted.TLabel",
+                  wraplength=700, justify="left").grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+        ttk.Label(self.body, text="Allowed players (from the server files)",
+                  font=SECTION_FONT).grid(row=4, column=0, sticky="w", pady=(16, 2))
+        self.whitelist_var = tk.StringVar(value="")
+        self.ops_var = tk.StringVar(value="")
+        ttk.Label(self.body, textvariable=self.whitelist_var, wraplength=700,
+                  justify="left").grid(row=5, column=0, sticky="w")
+        ttk.Label(self.body, textvariable=self.ops_var, wraplength=700,
+                  justify="left").grid(row=6, column=0, sticky="w", pady=(2, 0))
+
+        ttk.Label(self.body, text="Change a player", font=SECTION_FONT).grid(
+            row=7, column=0, sticky="w", pady=(16, 4))
+        row8 = ttk.Frame(self.body)
+        row8.grid(row=8, column=0, sticky="w")
+        ttk.Label(row8, text="Player name:").grid(row=0, column=0)
+        self.name_var = tk.StringVar(value="")
+        ttk.Entry(row8, textvariable=self.name_var, width=20).grid(row=0, column=1, padx=(10, 0))
+        ttk.Label(row8, text="(double-click someone online to fill this in)",
+                  style="Muted.TLabel").grid(row=0, column=2, padx=(10, 0))
+
+        row9 = ttk.Frame(self.body)
+        row9.grid(row=9, column=0, sticky="w", pady=(10, 0))
+        row10 = ttk.Frame(self.body)
+        row10.grid(row=10, column=0, sticky="w", pady=(8, 0))
+        for index, (action, label, _done) in enumerate(self.ACTIONS):
+            target = row9 if index < 4 else row10
+            column = index if index < 4 else index - 4
+            button = ttk.Button(target, text=label,
+                                command=lambda a=action: self.apply(a))
+            button.grid(row=0, column=column, padx=(0 if column == 0 else 8, 0))
+            self._buttons.append(button)
+
+        self.set_status("Type a player name, or double-click someone in the list above.", "info")
+        self._refresh_lists()
+        self.after(2000, self._poll)
+
+    def _action_buttons(self):
+        return self._buttons + [self.refresh_btn]
+
+    def _server_folder(self):
+        return os.path.expanduser(self.folder_var.get().strip() or "~")
+
+    def browse(self):
+        initial = self._server_folder()
+        if not os.path.isdir(initial):
+            initial = os.path.expanduser("~")
+        chosen = filedialog.askdirectory(initialdir=initial,
+                                         title="Choose your Minecraft server folder")
+        if chosen:
+            self.folder_var.set(chosen)
+            self.refresh()
+
+    def on_show(self):
+        self.refresh()
+
+    def refresh(self):
+        self._refresh_lists()
+        self._refresh_online()
+
+    def _poll(self):
+        if self.winfo_ismapped() and not self._busy:
+            self.refresh()
+        self.after(5000, self._poll)
+
+    def _refresh_lists(self):
+        whitelist, operators = be.server_player_lists(self._server_folder())
+        self.whitelist_var.set(
+            "Whitelist: " + (", ".join(whitelist) if whitelist else "nobody is on the whitelist"))
+        self.ops_var.set(
+            "Operators: " + (", ".join(operators) if operators else "no operators"))
+
+    def _refresh_online(self):
+        if self._refreshing or self._busy:
+            return
+        self._refreshing = True
+        folder = self._server_folder()
+
+        def work(_emit):
+            try:
+                return be.online_players(folder)
+            except be.RconError as exc:
+                return exc
+
+        def done(result):
+            self._refreshing = False
+            self.online.delete(*self.online.get_children())
+            if isinstance(result, Exception):
+                self.online_var.set(f"Could not ask the server who is online: {result}")
+                return
+            for player in result or []:
+                self.online.insert("", "end",
+                                    values=(player["name"], player["gamemode"], player["ping"]))
+            if result:
+                self.online_var.set(f"{len(result)} player(s) online right now.")
+            else:
+                self.online_var.set("Nobody is online right now.")
+
+        Job(self, self.log, [], work, on_finish=done, on_error=self._online_failed).start()
+
+    def _online_failed(self, exc):
+        self._refreshing = False
+        self.online_var.set(f"Could not ask the server who is online: {exc}")
+
+    def _use_selected(self, _event):
+        selection = self.online.selection()
+        if not selection:
+            return
+        values = self.online.item(selection[0], "values")
+        if values:
+            self.name_var.set(values[0])
+
+    def apply(self, action):
+        try:
+            name = be.check_player_name(self.name_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        folder = self._server_folder()
+        self._busy = True
+        self.run_job(lambda emit: be.rcon_player_action(folder, action, name, emit),
+                     self._action_buttons(),
+                     "Telling the Minecraft server… Please wait.",
+                     on_finish=lambda reply: self._action_done(action, name, reply),
+                     on_error=lambda exc: self._action_failed(name, exc))
+
+    def _action_done(self, action, name, reply):
+        self._busy = False
+        word = next(word for a, _label, word in self.ACTIONS if a == action)
+        if be.reply_looks_like_error(reply):
+            self.set_status(f"The server answered: {reply or '(no reply)'}", "warn")
+        else:
+            self.set_status(f"{name} {word}.", "ok")
+        self.refresh()
+
+    def _action_failed(self, name, exc):
+        self._busy = False
+        self.set_status(f"Could not change {name} over RCON: {exc}", "bad")
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -742,6 +1196,8 @@ class App(tk.Tk):
             ("antivirus", "Virus scan"),
             ("antimalware", "Spyware check"),
             ("website", "My website"),
+            ("minecraft", "Minecraft plugins"),
+            ("players", "Players"),
         ]
         self.nav_buttons = {}
         for key, label in nav_specs:
@@ -764,6 +1220,8 @@ class App(tk.Tk):
             "antivirus": AntivirusPage(self.content, self),
             "antimalware": AntimalwarePage(self.content, self),
             "website": WebsitePage(self.content, self),
+            "minecraft": MinecraftPage(self.content, self),
+            "players": PlayersPage(self.content, self),
         }
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")

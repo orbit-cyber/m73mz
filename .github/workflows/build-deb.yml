@@ -24,7 +24,7 @@ jobs:
           import m73mz
           app = m73mz.App()
           app.update()
-          for key in ('firewall', 'antivirus', 'antimalware', 'website', 'home'):
+          for key in ('firewall', 'antivirus', 'antimalware', 'website', 'minecraft', 'home'):
               app.show_page(key)
               app.update()
           print('window ok')
@@ -44,6 +44,89 @@ jobs:
           assert body == 'hello m73mz', body
           assert not server.running
           print('website server ok')
+          "
+
+      - name: Test the Minecraft plugin manager
+        run: |
+          python3 -c "
+          import tempfile, backend
+          hits = backend.modrinth_search_plugins('luckperms', '1.21.1', lambda line: None)
+          assert hits, hits
+          hit = next((h for h in hits if h['title'] == 'LuckPerms'), hits[0])
+          folder = tempfile.mkdtemp()
+          name = backend.install_modrinth_plugin(hit['id'], '1.21.1', folder, lambda line: None)
+          assert name.endswith('.jar'), name
+          items = backend.list_installed_plugins(folder)
+          assert items == [{'name': name[:-4], 'filename': name, 'enabled': True}], items
+          off = backend.set_plugin_enabled(folder, name, False)
+          assert off == name + '.disabled'
+          assert backend.list_installed_plugins(folder)[0]['enabled'] is False
+          on = backend.set_plugin_enabled(folder, off, True)
+          assert on == name
+          backend.remove_plugin(folder, on)
+          assert backend.list_installed_plugins(folder) == []
+          print('plugin manager ok, installed', name)
+          "
+
+      - name: Test the Minecraft player panel
+        run: |
+          python3 -c "
+          import os, socket, struct, tempfile, threading, backend
+
+          def read_packet(conn):
+              (length,) = struct.unpack('<i', conn.recv(4))
+              body = b''
+              while len(body) < length:
+                  body += conn.recv(length - len(body))
+              rid, rtype = struct.unpack('<ii', body[:8])
+              return rid, rtype, body[8:-2].decode()
+
+          def send_packet(conn, rid, rtype, text):
+              body = struct.pack('<ii', rid, rtype) + text.encode() + b'\x00\x00'
+              conn.sendall(struct.pack('<i', len(body)) + body)
+
+          replies = {
+              'list': 'There are 2 of a max of 20 players online: Alice, Bob',
+              'data get entity Alice playerGameType': 'Alice has the following entity data: 1b',
+              'data get entity Bob playerGameType': 'Bob has the following entity data: 0b',
+              'ping Alice': 'Unknown command, try help',
+              'whitelist add Carol': 'Added Carol to the whitelist',
+          }
+          srv = socket.socket()
+          srv.bind(('127.0.0.1', 0))
+          srv.listen(20)
+          port = srv.getsockname()[1]
+
+          def serve():
+              while True:
+                  conn, _ = srv.accept()
+                  try:
+                      rid, rtype, text = read_packet(conn)
+                      send_packet(conn, rid, 2, '')
+                      rid, rtype, text = read_packet(conn)
+                      send_packet(conn, rid, 2, replies.get(text, 'Unknown command'))
+                  finally:
+                      conn.close()
+
+          threading.Thread(target=serve, daemon=True).start()
+          folder = tempfile.mkdtemp()
+          with open(os.path.join(folder, 'server.properties'), 'w') as fh:
+              fh.write('enable-rcon=true\nrcon.port=%d\nrcon.password=secret\n' % port)
+          players = backend.online_players(folder)
+          assert players == [
+              {'name': 'Alice', 'gamemode': 'Creative', 'ping': '—'},
+              {'name': 'Bob', 'gamemode': 'Survival', 'ping': '—'}], players
+          reply = backend.rcon_player_action(folder, 'whitelist_add', 'Carol')
+          assert reply == 'Added Carol to the whitelist', reply
+          assert backend.parse_online_players(replies['list']) == ['Alice', 'Bob']
+          assert backend.reply_looks_like_error('Unknown command') is True
+          assert backend.reply_looks_like_error(replies['whitelist add Carol']) is False
+          with open(os.path.join(folder, 'whitelist.json'), 'w') as fh:
+              fh.write('[{\"uuid\": \"u\", \"name\": \"Alice\"}]')
+          with open(os.path.join(folder, 'ops.json'), 'w') as fh:
+              fh.write('[{\"uuid\": \"u\", \"name\": \"Alice\", \"level\": 4}]')
+          assert backend.server_player_lists(folder) == (['Alice'], ['Alice'])
+          print('player panel ok')
           "
 
       - name: Build package
