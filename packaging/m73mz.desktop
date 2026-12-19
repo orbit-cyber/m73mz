@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=m73mz
+Comment=Firewall, antivirus and antimalware control panel
+Exec=m73mz
+Icon=security-high
+Terminal=false
+Categories=System;Security;
+StartupNotify=true

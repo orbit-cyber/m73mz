@@ -1,0 +1,186 @@
+"""System backends for m73mz: thin wrappers around ufw, ClamAV and rootkit scanners.
+
+Privileged commands run through pkexec, so the desktop shows its normal Polkit
+password prompt and the app itself never runs as root.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+
+QUARANTINE_DIR = "/var/lib/m73mz/quarantine"
+PORT_RE = re.compile(r"^\d{1,5}(:\d{1,5})?$")
+
+
+class ToolMissing(RuntimeError):
+    def __init__(self, tool, package):
+        super().__init__(f"{tool} is not installed. Install it with: sudo apt install {package}")
+        self.tool = tool
+        self.package = package
+
+
+def has_tool(name):
+    return shutil.which(name) is not None
+
+
+def _require(tool, package):
+    path = shutil.which(tool)
+    if not path:
+        raise ToolMissing(tool, package)
+    return path
+
+
+def _pkexec():
+    path = shutil.which("pkexec")
+    if not path:
+        raise RuntimeError("pkexec is not installed. Install it with: sudo apt install pkexec")
+    return path
+
+
+def run(argv, elevated=False, timeout=300):
+    """Run a command to completion and return its CompletedProcess."""
+    if elevated:
+        argv = [_pkexec(), *argv]
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+
+
+def stream(argv, emit, elevated=False):
+    """Run a command, pass each output line to emit() and return the exit code."""
+    if elevated:
+        argv = [_pkexec(), *argv]
+    proc = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        for line in proc.stdout:
+            emit(line.rstrip("\n"))
+        return proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def report(emit, proc):
+    """Print a finished command's output and exit code through emit()."""
+    for line in (proc.stdout or "").splitlines():
+        emit(line)
+    for line in (proc.stderr or "").splitlines():
+        emit(line)
+    emit(f"[exit code {proc.returncode}]")
+    return proc.returncode
+
+
+# --------------------------------------------------------------- firewall
+
+def _ufw(args, emit, show_status=False):
+    """Run one ufw command as root; with show_status=True print the rules after it."""
+    ufw = _require("ufw", "ufw")
+    emit("$ ufw " + " ".join(args))
+    if show_status:
+        script = 'ufw_bin=$1; shift; "$ufw_bin" "$@" && "$ufw_bin" status verbose'
+        argv = ["/bin/sh", "-c", script, "sh", ufw, *args]
+    else:
+        argv = [ufw, *args]
+    return report(emit, run(argv, elevated=True))
+
+
+def firewall_status(emit):
+    return _ufw(["status", "verbose"], emit)
+
+
+def firewall_set(enable, emit):
+    return _ufw(["--force", "enable" if enable else "disable"], emit, show_status=True)
+
+
+def firewall_default_incoming(policy, emit):
+    if policy not in ("allow", "deny", "reject"):
+        raise ValueError(f"unknown incoming policy: {policy}")
+    return _ufw(["default", policy, "incoming"], emit, show_status=True)
+
+
+def _rule_spec(port, proto):
+    port = port.strip()
+    if not PORT_RE.match(port):
+        raise ValueError("Port must be a number such as 22, or a range such as 6000:6010.")
+    for part in port.split(":"):
+        if not 1 <= int(part) <= 65535:
+            raise ValueError("Port numbers must be between 1 and 65535.")
+    if proto not in ("tcp", "udp", "any"):
+        raise ValueError(f"unknown protocol: {proto}")
+    return port if proto == "any" else f"{port}/{proto}"
+
+
+def _rule_action(action):
+    if action not in ("allow", "deny", "reject", "limit"):
+        raise ValueError(f"unknown rule action: {action}")
+    return action
+
+
+def firewall_add_rule(action, port, proto, emit):
+    return _ufw([_rule_action(action), _rule_spec(port, proto)], emit, show_status=True)
+
+
+def firewall_delete_rule(action, port, proto, emit):
+    return _ufw(["--force", "delete", _rule_action(action), _rule_spec(port, proto)],
+                emit, show_status=True)
+
+
+# -------------------------------------------------------------- antivirus
+
+def clamav_version():
+    path = shutil.which("clamscan")
+    if not path:
+        return None
+    try:
+        return run([path, "--version"]).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def update_signatures(emit):
+    freshclam = _require("freshclam", "clamav")
+    emit("$ freshclam")
+    code = stream([freshclam], emit, elevated=True)
+    emit(f"[exit code {code}]")
+    return code
+
+
+def scan(paths, emit, quarantine=False):
+    clamscan = _require("clamscan", "clamav")
+    args = [clamscan, "-r"]
+    if quarantine:
+        prep = run(["install", "-d", "-m", "0700", QUARANTINE_DIR], elevated=True)
+        if prep.returncode != 0:
+            return report(emit, prep)
+        args += ["--move", QUARANTINE_DIR]
+    args += list(paths)
+    emit("$ clamscan " + " ".join(args[1:]))
+    code = stream(args, emit, elevated=quarantine)
+    emit(f"[exit code {code}]")
+    if code == 1:
+        emit("clamscan found infected files.")
+    return code
+
+
+# ------------------------------------------------------------ antimalware
+
+def rkhunter_check(emit):
+    path = _require("rkhunter", "rkhunter")
+    emit("$ rkhunter --check --sk --rwo")
+    code = stream([path, "--check", "--sk", "--rwo"], emit, elevated=True)
+    emit(f"[exit code {code}]")
+    return code
+
+
+def chkrootkit_check(emit):
+    path = _require("chkrootkit", "chkrootkit")
+    emit("$ chkrootkit -q")
+    code = stream([path, "-q"], emit, elevated=True)
+    emit(f"[exit code {code}]")
+    return code

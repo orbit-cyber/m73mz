@@ -1,0 +1,37 @@
+name: Build .deb
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tk and Xvfb for the checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+
+      - name: Syntax check
+        run: python3 -m py_compile m73mz.py backend.py
+
+      - name: Smoke test the window under Xvfb
+        run: |
+          xvfb-run -a python3 -c "
+          import m73mz
+          app = m73mz.App()
+          app.update()
+          app.destroy()
+          print('window ok')
+          "
+
+      - name: Build package
+        run: sh build-deb.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m73mz-deb
+          path: dist/*.deb
