@@ -1171,6 +1171,242 @@ class PlayersPage(BasePage):
         self.set_status(f"Could not change {name} over RCON: {exc}", "bad")
 
 
+class MinecraftServerPage(BasePage):
+    """Installs and runs the Paper Minecraft server and shows its console."""
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Minecraft server",
+                         "Install and run a Paper Minecraft server. Friends on the same "
+                         "network can join with the address shown below.")
+        self.server = be.MinecraftServer()
+        self._lines = queue.Queue()
+        self._running_ui = False
+        self._transitioning = False
+        self._address = ""
+
+        row1 = ttk.Frame(self.body)
+        row1.grid(row=0, column=0, sticky="ew")
+        ttk.Label(row1, text="Server folder:").grid(row=0, column=0)
+        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
+        self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
+        self.browse_btn.grid(row=0, column=2)
+        row1.columnconfigure(1, weight=1)
+
+        row2 = ttk.Frame(self.body)
+        row2.grid(row=1, column=0, sticky="w", pady=(12, 0))
+        ttk.Label(row2, text="Minecraft version:").grid(row=0, column=0)
+        self.version_var = tk.StringVar(
+            value=be.detect_minecraft_version(self.folder_var.get()) or "")
+        self.version_entry = ttk.Entry(row2, textvariable=self.version_var, width=10)
+        self.version_entry.grid(row=0, column=1, padx=(10, 14))
+        self.install_btn = ttk.Button(row2, text="Install the server", style="Big.TButton",
+                                       command=self.install)
+        self.install_btn.grid(row=0, column=2)
+        ttk.Label(row2, text="(leave empty for the newest version)",
+                  style="Muted.TLabel").grid(row=0, column=3, padx=(10, 0))
+
+        row3 = ttk.Frame(self.body)
+        row3.grid(row=2, column=0, sticky="w", pady=(12, 0))
+        self.start_btn = ttk.Button(row3, text="Start the server", style="Primary.TButton",
+                                     command=self.start)
+        self.start_btn.grid(row=0, column=0)
+        self.stop_btn = ttk.Button(row3, text="Stop the server", style="Big.TButton",
+                                    command=self.stop, state="disabled")
+        self.stop_btn.grid(row=0, column=1, padx=(10, 0))
+        self.restart_btn = ttk.Button(row3, text="Restart the server", style="Big.TButton",
+                                       command=self.restart, state="disabled")
+        self.restart_btn.grid(row=0, column=2, padx=(10, 0))
+
+        self._address_row = ttk.Frame(self.body)
+        self._address_row.grid(row=3, column=0, sticky="ew", pady=(14, 0))
+        self.address_var = tk.StringVar(value="")
+        self.address_label = tk.Label(self._address_row, textvariable=self.address_var,
+                                      font=FONT_BOLD, bg="#ffffff", fg=TEXT, anchor="w",
+                                      justify="left", padx=14, pady=10)
+        self.address_label.grid(row=0, column=0, sticky="ew")
+        self.copy_btn = ttk.Button(self._address_row, text="Copy address",
+                                    command=self.copy_address, state="disabled")
+        self.copy_btn.grid(row=0, column=1, padx=(10, 0))
+        self._address_row.columnconfigure(0, weight=1)
+        self._address_row.grid_remove()
+
+        row5 = ttk.Frame(self.body)
+        row5.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        ttk.Label(row5, text="Command:").grid(row=0, column=0)
+        self.command_var = tk.StringVar(value="")
+        self.command_entry = ttk.Entry(row5, textvariable=self.command_var, state="disabled")
+        self.command_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.command_entry.bind("<Return>", lambda _event: self.send_command())
+        self.send_btn = ttk.Button(row5, text="Send", command=self.send_command,
+                                    state="disabled")
+        self.send_btn.grid(row=0, column=2)
+        row5.columnconfigure(1, weight=1)
+
+        self.set_status("Press “Install the server” to download Paper and Java.", "info")
+        self.after(150, self._drain)
+
+    def _server_folder(self):
+        return os.path.expanduser(self.folder_var.get().strip() or "~")
+
+    def _version(self):
+        return self.version_var.get().strip()
+
+    def browse(self):
+        initial = self._server_folder()
+        if not os.path.isdir(initial):
+            initial = os.path.expanduser("~")
+        chosen = filedialog.askdirectory(initialdir=initial,
+                                         title="Choose your Minecraft server folder")
+        if chosen:
+            self.folder_var.set(chosen)
+            found = be.detect_minecraft_version(chosen)
+            if found:
+                self.version_var.set(found)
+
+    def install(self):
+        folder = self._server_folder()
+        version = self._version()
+
+        def work(emit):
+            chosen = version
+            if not chosen:
+                emit("Looking up the newest Minecraft version Paper has…")
+                chosen = be.paper_latest_version(emit)
+            be.install_paper_server(folder, chosen, emit)
+            return be.detect_minecraft_version(folder) or chosen
+
+        self.run_job(work, [self.install_btn],
+                     "Installing the Minecraft server… Please wait.",
+                     on_finish=self._installed, on_error=self._install_failed)
+
+    def _installed(self, version):
+        if version:
+            self.version_var.set(version)
+        self.set_status("The Minecraft server is installed. Press “Start the server” when you "
+                        "are ready.", "ok")
+
+    def _install_failed(self, exc):
+        self.set_status(f"The Minecraft server could not be installed: {exc}", "bad")
+
+    def start(self):
+        if self.server.running:
+            return
+        folder = self._server_folder()
+        try:
+            self.server.start(folder, self._version(), self._lines.put)
+        except Exception as exc:
+            self.set_status(f"The Minecraft server could not start: {exc}", "bad")
+            return
+        self._set_running(True)
+        self._show_address(folder)
+        self.set_status("The Minecraft server is starting. Friends can join in a few seconds.",
+                        "ok")
+
+    def stop(self):
+        if not self.server.running:
+            self._set_running(False)
+            return
+        self._transitioning = True
+        self.set_status("Stopping the Minecraft server… Please wait.", "info")
+        Job(self, self.log, [], self.server.stop, on_finish=self._stopped).start()
+
+    def _stopped(self, _result):
+        self._transitioning = False
+        self._set_running(False)
+        self.set_status("The Minecraft server is stopped. Press “Start the server” to run it "
+                        "again.", "info")
+
+    def restart(self):
+        if not self.server.running:
+            self.start()
+            return
+        folder = self._server_folder()
+        version = self._version()
+        self._transitioning = True
+        self.set_status("Restarting the Minecraft server… Please wait.", "info")
+
+        def work(emit):
+            self.server.stop(emit)
+            self.server.start(folder, version, self._lines.put)
+
+        Job(self, self.log, [], work, on_finish=self._restarted,
+            on_error=self._restart_failed).start()
+
+    def _restarted(self, _result):
+        self._transitioning = False
+        running = self.server.running
+        self._set_running(running)
+        if running:
+            self._show_address(self._server_folder())
+            self.set_status("The Minecraft server was restarted and is running.", "ok")
+        else:
+            self.set_status("The Minecraft server stopped and could not start again.", "bad")
+
+    def _restart_failed(self, exc):
+        self._transitioning = False
+        self._set_running(self.server.running)
+        self.set_status(f"The Minecraft server could not restart: {exc}", "bad")
+
+    def send_command(self):
+        command = self.command_var.get().strip()
+        if not command:
+            return
+        try:
+            self.server.say(command)
+        except Exception as exc:
+            self.set_status(f"The command could not be sent: {exc}", "bad")
+            return
+        self.command_var.set("")
+        self.log.append(f"> {command}")
+
+    def _show_address(self, folder):
+        self._address = be.server_address(folder)
+        self.address_var.set(f"Join at:  {self._address}")
+        self._address_row.grid()
+
+    def copy_address(self):
+        if not self._address:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._address)
+        self.set_status("The address is copied. Paste it into a message to your friends.", "ok")
+
+    def close(self):
+        if self.server.running:
+            self.server.stop()
+
+    def _set_running(self, running):
+        self._running_ui = running
+        want_stopped = ["!disabled"] if running else ["disabled"]
+        self.start_btn.state(["disabled"] if running else ["!disabled"])
+        self.stop_btn.state(want_stopped)
+        self.restart_btn.state(want_stopped)
+        self.copy_btn.state(want_stopped)
+        self.command_entry.state(want_stopped)
+        self.send_btn.state(want_stopped)
+        self.folder_entry.state(["disabled"] if running else ["!disabled"])
+        self.browse_btn.state(["disabled"] if running else ["!disabled"])
+        self.version_entry.state(["disabled"] if running else ["!disabled"])
+        self.install_btn.state(["disabled"] if running else ["!disabled"])
+        if running:
+            self._address_row.grid()
+        else:
+            self._address_row.grid_remove()
+
+    def _drain(self):
+        try:
+            while True:
+                self.log.append(self._lines.get_nowait())
+        except queue.Empty:
+            pass
+        if self._running_ui and not self._transitioning and not self.server.running:
+            self._set_running(False)
+            self.set_status("The Minecraft server stopped.", "info")
+        self.after(150, self._drain)
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1196,6 +1432,7 @@ class App(tk.Tk):
             ("antivirus", "Virus scan"),
             ("antimalware", "Spyware check"),
             ("website", "My website"),
+            ("server", "Minecraft server"),
             ("minecraft", "Minecraft plugins"),
             ("players", "Players"),
         ]
@@ -1220,6 +1457,7 @@ class App(tk.Tk):
             "antivirus": AntivirusPage(self.content, self),
             "antimalware": AntimalwarePage(self.content, self),
             "website": WebsitePage(self.content, self),
+            "server": MinecraftServerPage(self.content, self),
             "minecraft": MinecraftPage(self.content, self),
             "players": PlayersPage(self.content, self),
         }
@@ -1241,6 +1479,7 @@ class App(tk.Tk):
 
     def _on_close(self):
         self.pages["website"].close()
+        self.pages["server"].close()
         self.destroy()
 
 

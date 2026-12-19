@@ -6,17 +6,13 @@ password prompt and the app itself never runs as root.
 from __future__ import annotations
 
 import functools
-import glob
-import hashlib
 import json
 import os
-import platform
 import re
 import shutil
 import socket
 import struct
 import subprocess
-import tarfile
 import threading
 import urllib.error
 import urllib.parse
@@ -278,7 +274,7 @@ class WebsiteServer:
 
 PAPER_API = "https://fill.papermc.io/v3/projects/paper"
 PAPER_USER_AGENT = "m73mz/1.0 (Debian desktop app; https://github.com/orbit-cyber/m73mz)"
-ADOPTIUM_API = "https://api.adoptium.net/v3"
+_ADOPTIUM_URL = "https://api.adoptium.net/v3"
 SERVER_JAR = "server.jar"
 
 
@@ -305,8 +301,21 @@ def paper_latest_version(emit):
     return latest[0]
 
 
+def paper_versions(emit):
+    """Every Minecraft version with a Paper build, newest first."""
+    data = _paper_get(PAPER_API, emit)
+    groups = data.get("versions") or {}
+    versions = []
+    for group in groups.values():
+        if isinstance(group, list):
+            versions.extend(item for item in group if isinstance(item, str))
+    if not versions:
+        raise RuntimeError("Paper's download service did not list any Minecraft versions.")
+    return versions
+
+
 def _paper_stable_build_url(version, emit, quiet=False):
-    url = f"{PAPER_API}/versions/{version}/builds"
+    url = f"{PAPER_API}/versions/{urllib.parse.quote(str(version), safe='')}/builds"
     if quiet:
         request = urllib.request.Request(url, headers={"User-Agent": PAPER_USER_AGENT})
         try:
@@ -315,35 +324,50 @@ def _paper_stable_build_url(version, emit, quiet=False):
         except Exception:
             return None
     else:
-        builds = _paper_get(url, emit)
+        try:
+            builds = _paper_get(url, emit)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise ValueError(
+                    f"Paper does not have a build for Minecraft {version}.") from exc
+            raise RuntimeError(f"Paper's download service answered HTTP {exc.code}.") from exc
     if not isinstance(builds, list):
         return None
+    newest = None
     for build in builds:
+        download = (build.get("downloads") or {}).get("server:default") or {}
+        if not download.get("url"):
+            continue
         if build.get("channel") == "STABLE":
-            download = (build.get("downloads") or {}).get("server:default") or {}
-            if download.get("url"):
-                return download
-    return None
+            return download
+        if newest is None:
+            newest = download
+    return newest
 
 
 def default_java_major(mc_version):
-    """The Java version Paper needs: 21 for Minecraft 1.20.5+, 17 for 1.17-1.20.4, else 8."""
+    """The Java version Paper needs: 25 for 26.x, 21 for 1.20.5+, 17 for 1.17-1.20.4,
+    16 for 1.16.5, 11 for 1.12-1.16.4 and 8 for older versions."""
     parts = re.findall(r"\d+", mc_version or "")
     if not parts:
         return 21
     major = int(parts[0])
     minor = int(parts[1]) if len(parts) > 1 else 0
     patch = int(parts[2]) if len(parts) > 2 else 0
-    if major > 1 or (major == 1 and minor >= 21):
-        return 21
-    if major == 1 and (minor > 20 or (minor == 20 and patch >= 5)):
+    if major >= 26:
+        return 25
+    if major > 1 or (major == 1 and (minor, patch) >= (20, 5)):
         return 21
     if major == 1 and minor >= 17:
         return 17
+    if major == 1 and (minor, patch) >= (16, 5):
+        return 16
+    if major == 1 and minor >= 12:
+        return 11
     return 8
 
 
-def find_java():
+def _find_path_java():
     """A Java runtime we installed first, then one on PATH."""
     bundled = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz", "java", "bin", "java")
     if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
@@ -372,7 +396,7 @@ def java_major_version(java_path):
 
 def ensure_java(needed_major, emit, progress=None):
     """Download a matching Eclipse Temurin JRE into the user's data folder if Java is missing or too old."""
-    current = find_java()
+    current = _find_path_java()
     if current:
         major = java_major_version(current)
         if major is not None and major >= needed_major:
@@ -382,7 +406,7 @@ def ensure_java(needed_major, emit, progress=None):
 
     machine = os.uname().machine
     arch = {"x86_64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(machine, "x64")
-    url = (f"{ADOPTIUM_API}/assets/latest/{needed_major}/hotspot"
+    url = (f"{_ADOPTIUM_URL}/assets/latest/{needed_major}/hotspot"
            f"?architecture={arch}&image_type=jre&os=linux&vendor=eclipse")
     emit(f"Looking up Java {needed_major} for {arch}…")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -420,7 +444,7 @@ def ensure_java(needed_major, emit, progress=None):
     raise RuntimeError("The Java download did not contain a java program.")
 
 
-def accept_eula(server_folder, emit):
+def _accept_eula(server_folder, emit):
     """Agree to the Minecraft EULA by writing eula=true, as every server first start needs."""
     folder = os.path.expanduser(server_folder)
     os.makedirs(folder, exist_ok=True)
@@ -444,10 +468,13 @@ def install_paper_server(server_folder, mc_version, emit, progress=None):
         raise RuntimeError(
             f"Paper has no stable build for Minecraft {mc_version}. "
             f"The newest version with a build is {show_version}.")
+    needed_java = default_java_major(mc_version)
+    emit(f"Checking Java {needed_java}…")
+    ensure_java(needed_java, emit, progress=progress)
     emit(f"Installing Paper for Minecraft {mc_version}…")
     target = os.path.join(folder, SERVER_JAR)
     _download(download["url"], target, emit, progress=progress)
-    accept_eula(folder, emit)
+    _accept_eula(folder, emit)
     emit(f"Installed {download.get('name') or SERVER_JAR} in {folder}")
     return target
 
@@ -490,7 +517,7 @@ class MinecraftServer:
     def jar_path(self, server_folder):
         return os.path.join(os.path.abspath(os.path.expanduser(server_folder)), SERVER_JAR)
 
-    def start(self, server_folder, mc_version, on_line, progress=None):
+    def start(self, server_folder, mc_version, on_line, progress=None, on_exit=None):
         if self.running:
             raise RuntimeError("The Minecraft server is already running.")
         folder = os.path.abspath(os.path.expanduser(server_folder))
@@ -500,7 +527,7 @@ class MinecraftServer:
         needed = default_java_major(mc_version or detect_minecraft_version(folder))
         java = ensure_java(needed, on_line, progress=progress)
         proc = subprocess.Popen(
-            [java, "-Xmx2G", "-Xms1G", "-jar", jar, "nogui"],
+            [java, "-Xmx2G", "-Xms1G", "-jar", jar, "--nogui"],
             cwd=folder,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -518,6 +545,8 @@ class MinecraftServer:
             finally:
                 code = proc.wait()
                 on_line(f"[server stopped — exit code {code}]")
+                if on_exit is not None:
+                    on_exit(code)
 
         threading.Thread(target=pump, daemon=True).start()
         return proc
@@ -962,341 +991,6 @@ def server_player_lists(server_folder):
     return names("whitelist.json"), names("ops.json")
 
 
-# ------------------------------------------------------- minecraft server
-
-PAPER_API = "https://fill.papermc.io/v3/projects/paper"
-ADOPTIUM_API = "https://api.adoptium.net/v3/binary/latest"
-JAVA_ROOT = "~/.local/share/m73mz/java"
-EULA_TEXT = (
-    "#By changing the setting below to TRUE you are indicating your agreement to our EULA"
-    " (https://aka.ms/MinecraftEULA).\n"
-    "eula=true\n"
-)
-
-
-def required_java_version(mc_version):
-    """Java major version Paper recommends for a Minecraft version."""
-    version = (mc_version or "").strip().lower()
-    parts = version.split(".")
-    if not parts[0].isdigit() or not all(part.isdigit() for part in parts if part):
-        raise ValueError(f"unknown Minecraft version: {mc_version}")
-    major = int(parts[0])
-    if major >= 26:
-        return 25
-    if major >= 20:
-        return 21
-    if major == 1 and len(parts) > 1 and parts[1].isdigit():
-        minor = int(parts[1])
-        if minor >= 20:
-            return 21
-        if minor == 16 and len(parts) > 2 and int(parts[2]) >= 5:
-            return 16
-        if minor >= 17:
-            return 17
-        if minor >= 12:
-            return 11
-        if minor >= 7:
-            return 8
-    raise ValueError(f"Minecraft {mc_version} is too old for Paper")
-
-
-def _paper_headers():
-    return {"User-Agent": USER_AGENT, "Accept": "application/json"}
-
-
-def paper_versions(emit=None):
-    """Return the published Paper versions, newest first."""
-    url = f"{PAPER_API}"
-    if emit:
-        emit(f"GET {url}")
-    request = urllib.request.Request(url, headers=_paper_headers())
-    try:
-        with urllib.request.urlopen(request, timeout=25) as response:
-            data = json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Paper download service answered HTTP {exc.code}.") from exc
-    groups = data.get("versions")
-    if not isinstance(groups, dict):
-        raise RuntimeError("Paper download service sent unexpected data.")
-    versions = []
-    for items in groups.values():
-        if isinstance(items, list):
-            versions.extend(item for item in items if isinstance(item, str))
-    return versions
-
-
-def paper_version_info(mc_version, emit=None):
-    """Return the newest Paper build for a Minecraft version and its Java requirement."""
-    mc_version = (mc_version or "").strip()
-    if not mc_version:
-        raise ValueError("Type the Minecraft version first, for example 1.21.4.")
-    url = f"{PAPER_API}/versions/{urllib.parse.quote(mc_version, safe='')}/builds/latest"
-    if emit:
-        emit(f"GET {url}")
-    request = urllib.request.Request(url, headers=_paper_headers())
-    try:
-        with urllib.request.urlopen(request, timeout=25) as response:
-            data = json.load(response)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise ValueError(f"Paper does not have a build for Minecraft {mc_version}.") from exc
-        raise RuntimeError(f"Paper download service answered HTTP {exc.code}.") from exc
-    download = (data.get("downloads") or {}).get("server:default") or {}
-    jar_url = download.get("url") or ""
-    if not jar_url.startswith("https://"):
-        raise RuntimeError("Paper download service sent no download link.")
-    version = {
-        "jar_url": jar_url,
-        "jar_name": os.path.basename(jar_url),
-        "build": data.get("id"),
-        "channel": data.get("channel") or "",
-        "sha256": (download.get("checksums") or {}).get("sha256") or "",
-        "size": int(download.get("size") or 0),
-    }
-    version["java"] = required_java_version(mc_version)
-    return version
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def check_java(java_path, major):
-    """True when java_path runs and reports the requested major version."""
-    if not java_path or not os.path.isfile(java_path):
-        return False
-    try:
-        proc = subprocess.run([java_path, "-version"], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if proc.returncode != 0:
-        return False
-    output = f"{proc.stdout}\n{proc.stderr}"
-    match = re.search(r'version "(\d+)', output)
-    return bool(match) and int(match.group(1)) == int(major)
-
-
-def find_java(major):
-    """Return a Java runtime path matching major, downloading one if needed. '' means not found."""
-    major = int(major)
-    suffix = os.path.join("bin", "java")
-    installed = os.path.expanduser(f"{JAVA_ROOT}/java{major}/bin/java")
-    if check_java(installed, major):
-        return installed
-    try:
-        matches = sorted(glob.glob(os.path.expanduser(f"{JAVA_ROOT}/java{major}-upstream*/bin/java")),
-                         reverse=True)
-    except OSError:
-        matches = []
-    for candidate in matches:
-        if check_java(candidate, major):
-            return candidate
-    for candidate in glob.glob(f"/usr/lib/jvm/java-{major}-*/bin/java") + \
-            glob.glob(f"/usr/lib/jvm/java-{major}/bin/java"):
-        if check_java(candidate, major):
-            return candidate
-    found = shutil.which("java")
-    if check_java(found, major):
-        return found
-    return ""
-
-
-def install_java(major, emit):
-    """Download a matching Eclipse Temurin runtime into JAVA_ROOT. Returns its java path."""
-    major = int(major)
-    future = find_java(major)
-    if future:
-        emit(f"Using Java {major}: {future}")
-        return future
-    machine = platform.machine().lower()
-    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(machine)
-    if not arch:
-        raise RuntimeError(f"No Java runtime is available for this computer ({machine}).")
-    url = f"{ADOPTIUM_API}/{major}/ga/linux/{arch}/jre/hotspot/normal/eclipse"
-    dest_dir = os.path.expanduser(f"{JAVA_ROOT}/java{major}")
-    os.makedirs(os.path.dirname(dest_dir), exist_ok=True)
-    archive = dest_dir + ".tar.gz.part"
-    emit(f"Downloading Java {major} (Eclipse Temurin)…")
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(request, timeout=300) as response, open(archive, "wb") as out:
-            shutil.copyfileobj(response, out)
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"No Java {major} runtime is available (HTTP {exc.code}).") from exc
-    emit("Unpacking Java…")
-    try:
-        with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(os.path.dirname(dest_dir), filter="data")
-    except TypeError:  # Python older than 3.12 has no filter argument
-        with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(os.path.dirname(dest_dir))
-    finally:
-        try:
-            os.remove(archive)
-        except OSError:
-            pass
-    found = find_java(major)
-    if not found:
-        raise RuntimeError("The downloaded Java runtime could not be started.")
-    emit(f"Java {major} is ready: {found}")
-    return found
-
-
-def accept_eula(server_folder):
-    """Write eula=true, replacing any eula=false line already there."""
-    path = os.path.join(server_folder, "eula.txt")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-    except OSError:
-        lines = []
-    changed = False
-    for index, line in enumerate(lines):
-        if line.strip().startswith("eula="):
-            if line.strip() != "eula=true":
-                lines[index] = "eula=true"
-                changed = True
-    if not lines:
-        lines = EULA_TEXT.splitlines()
-        changed = True
-    if changed:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-    return path
-
-
-def find_server_jar(server_folder):
-    """The server jar already installed in a folder, or None."""
-    folder = os.path.expanduser(server_folder or "")
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return None
-    jars = [name for name in names
-            if name.endswith(".jar") and "paper" in name.lower() and os.path.isfile(os.path.join(folder, name))]
-    return sorted(jars)[0] if jars else None
-
-
-def install_paper(server_folder, mc_version, emit):
-    """Download the newest Paper build, the matching Java runtime and accept the EULA."""
-    folder = os.path.abspath(os.path.expanduser(server_folder))
-    if not folder or folder == "/":
-        raise ValueError("Choose a server folder first.")
-    os.makedirs(folder, exist_ok=True)
-    info = paper_version_info(mc_version, emit)
-    emit(f"Paper {mc_version} build {info['build']} ({info['channel'] or 'unknown channel'})")
-    emit(f"Java {info['java']} is recommended for Minecraft {mc_version}.")
-    java_path = install_java(info["java"], emit)
-
-    destination = os.path.join(folder, info["jar_name"])
-    part = destination + ".part"
-    emit(f"Downloading {info['jar_name']} ({info['size'] // 1024} KB)…")
-    request = urllib.request.Request(info["jar_url"], headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(request, timeout=600) as response, open(part, "wb") as out:
-            shutil.copyfileobj(response, out)
-    except urllib.error.HTTPError as exc:
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-        raise RuntimeError(f"Download failed with HTTP {exc.code}.") from exc
-    if info["sha256"] and _sha256(part) != info["sha256"]:
-        os.remove(part)
-        raise RuntimeError("The downloaded Paper jar was corrupt (checksum mismatch).")
-    os.replace(part, destination)
-
-    old_jar = find_server_jar(folder)
-    if old_jar and old_jar != info["jar_name"]:
-        try:
-            os.remove(os.path.join(folder, old_jar))
-            emit(f"Removed older server jar {old_jar}")
-        except OSError:
-            pass
-    eula = accept_eula(folder)
-    emit(f"Accepted the Minecraft EULA in {eula}")
-    emit(f"Installed {destination}")
-    return {"jar": info["jar_name"], "java": java_path, "version": mc_version.strip(),
-            "folder": folder}
-
-
-def server_address(server_folder, port=None):
-    """Concrete port for a server folder, from its server.properties or the default 25565."""
-    if port is None:
-        folder = os.path.expanduser(server_folder or "")
-        port = 25565
-        try:
-            with open(os.path.join(folder, "server.properties"), encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if line.startswith("server-port="):
-                        value = int(line.split("=", 1)[1].strip())
-                        if 1 <= value <= 65535:
-                            port = value
-                        break
-        except (OSError, ValueError):
-            pass
-    return f"{lan_address()}:{int(port)}"
-
-
-def memory_to_mb(spec):
-    """Parse a JVM -Xmx value such as 1024M, 2G or 1048576K into megabytes."""
-    match = re.match(r"^\s*(\d+)\s*([KkMmGg]?)\s*$", str(spec or ""))
-    if not match:
-        return 1024
-    number = int(match.group(1))
-    unit = match.group(2).upper() or "M"
-    if unit == "G":
-        return number * 1024
-    if unit == "K":
-        return max(1, number // 1024)
-    return number
-
-
-def _read_properties(path):
-    values = {}
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, value = line.split("=", 1)
-                    values[key.strip()] = value.strip()
-    except OSError:
-        pass
-    return values
-
-
-def _write_property(path, key, value):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-    except OSError:
-        lines = []
-    found = False
-    for index, line in enumerate(lines):
-        if line.strip().startswith(key + "="):
-            lines[index] = f"{key}={value}"
-            found = True
-    if not found:
-        lines.append(f"{key}={value}")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
-
-
-def server_commands(server_folder, emit):
-    """Run server commands with rcon-cli, or False when that tool is not installed."""
-    rcon_cli = shutil.which("rcon-cli")
-    folder = os.path.expanduser(server_folder)
-    if not rcon_cli:
-        return False
-    props = _read_properties(os.path.join(folder, "server.properties"))
-    if props.get("enable-rcon", "").lower() != "true" or not props.get("rcon.password"):
-        return False
-    for command in ["say Announcement from m73mz"] if not server_folder else server_folder:
-        pass
-    return True
+def server_address(server_folder):
+    """The address friends on the same home network type into Minecraft to join."""
+    return f"{lan_address()}:{server_port(server_folder)}"

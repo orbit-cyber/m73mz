@@ -24,7 +24,7 @@ jobs:
           import m73mz
           app = m73mz.App()
           app.update()
-          for key in ('firewall', 'antivirus', 'antimalware', 'website', 'minecraft', 'home'):
+          for key in ('firewall', 'antivirus', 'antimalware', 'website', 'server', 'minecraft', 'home'):
               app.show_page(key)
               app.update()
           print('window ok')
@@ -127,6 +127,21 @@ jobs:
               fh.write('[{\"uuid\": \"u\", \"name\": \"Alice\", \"level\": 4}]')
           assert backend.server_player_lists(folder) == (['Alice'], ['Alice'])
           print('player panel ok')
+          "
+
+      - name: Test the Minecraft server lookup
+        run: |
+          python3 -c "
+          import tempfile, backend
+          ignore = lambda line: None
+          version = backend.paper_latest_version(ignore)
+          assert version, version
+          download = backend._paper_stable_build_url('1.21.1', ignore)
+          assert download['url'].endswith('.jar'), download
+          server = backend.MinecraftServer()
+          assert not server.running
+          assert server.jar_path(tempfile.mkdtemp()).endswith('server.jar')
+          print('minecraft server lookup ok, newest', version)
           "
 
       - name: Build package
