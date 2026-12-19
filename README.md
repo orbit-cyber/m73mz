@@ -7,6 +7,7 @@ A small desktop app for Debian that puts a few security tasks behind three tabs.
 | Firewall | `ufw` | Turn the firewall on/off, see its status and rules, change the default incoming policy, add or delete allow/deny/reject/limit rules by port |
 | Antivirus | ClamAV (`freshclam`, `clamscan`) | Update virus signatures, scan a folder, optionally quarantine infected files |
 | Antimalware | `rkhunter`, `chkrootkit` | Check for rootkits, backdoors and local exploits |
+| Website | built-in Python HTTP server | Serve a folder of static website files on a port with Start/Stop and copy the address for this computer or other devices on the network |
 
 Privileged actions go through `pkexec`/Polkit, so the app never runs as root and Debian shows its normal password prompt each time.
 

@@ -1,13 +1,18 @@
-"""System backends for m73mz: thin wrappers around ufw, ClamAV and rootkit scanners.
+"""System backends for m73mz: ufw, ClamAV, rootkit scanners and a small static web server.
 
 Privileged commands run through pkexec, so the desktop shows its normal Polkit
 password prompt and the app itself never runs as root.
 """
 from __future__ import annotations
 
+import functools
+import os
 import re
 import shutil
+import socket
 import subprocess
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 QUARANTINE_DIR = "/var/lib/m73mz/quarantine"
 PORT_RE = re.compile(r"^\d{1,5}(:\d{1,5})?$")
@@ -184,3 +189,63 @@ def chkrootkit_check(emit):
     code = stream([path, "-q"], emit, elevated=True)
     emit(f"[exit code {code}]")
     return code
+
+
+# --------------------------------------------------------- website hosting
+
+def default_site_folder():
+    """The folder the Website tab starts with: ~/Sites, else ~/Public, else ~/Sites."""
+    home = os.path.expanduser("~")
+    for name in ("Sites", "Public"):
+        path = os.path.join(home, name)
+        if os.path.isdir(path):
+            return path
+    return os.path.join(home, "Sites")
+
+
+def lan_address():
+    """Best guess at this machine's LAN IPv4 address (no packets are sent)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+class WebsiteServer:
+    """Serves a folder of static files over HTTP on every interface, in a daemon thread."""
+
+    def __init__(self):
+        self._httpd = None
+
+    @property
+    def running(self):
+        return self._httpd is not None
+
+    def start(self, folder, port, on_line):
+        if self._httpd is not None:
+            raise RuntimeError("The web server is already running.")
+        if not 1 <= port <= 65535:
+            raise ValueError("Port must be between 1 and 65535.")
+        folder = os.path.abspath(os.path.expanduser(folder))
+        if not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
+            on_line(f"Created folder {folder}")
+
+        class Handler(SimpleHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                on_line(f"{self.address_string()} - {fmt % args}")
+
+        httpd = ThreadingHTTPServer(("", port), functools.partial(Handler, directory=folder))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self._httpd = httpd
+        return folder
+
+    def stop(self):
+        httpd, self._httpd = self._httpd, None
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""m73mz - a small desktop panel for the firewall, antivirus and antimalware tools on Debian.
+"""m73mz - a small desktop panel for firewall, antivirus, antimalware and website hosting on Debian.
 
 It does not ship its own security engine: it gives ufw, ClamAV, rkhunter and
-chkrootkit one window with buttons and shows their output.
+chkrootkit one window with buttons and shows their output, plus a built-in
+static web server for serving a folder.
 """
 import os
 import queue
@@ -11,7 +12,7 @@ import threading
 try:
     import tkinter as tk
     import tkinter.font as tkfont
-    from tkinter import ttk
+    from tkinter import filedialog, ttk
 except ImportError:
     raise SystemExit("m73mz needs Tk. Install it with: sudo apt install python3-tk")
 
@@ -247,6 +248,101 @@ class AntimalwareTab(ttk.Frame):
         Job(self, self.log, self.buttons, work).start()
 
 
+class WebsiteTab(ttk.Frame):
+    def __init__(self, master):
+        super().__init__(master, padding=12)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(5, weight=1)
+
+        self.server = be.WebsiteServer()
+        self._lines = queue.Queue()
+
+        ttk.Label(self, text="Website hosting", font=HEADING_FONT).grid(row=0, column=0, sticky="w")
+        ttk.Label(self, text="Serves a folder of static files (HTML, CSS, images) over HTTP.",
+                  foreground=MUTED).grid(row=1, column=0, sticky="w", pady=(2, 10))
+
+        row1 = ttk.Frame(self)
+        row1.grid(row=2, column=0, sticky="ew")
+        ttk.Label(row1, text="Folder:").grid(row=0, column=0)
+        self.folder_var = tk.StringVar(value=be.default_site_folder())
+        self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
+        self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(8, 8))
+        self.browse_btn = ttk.Button(row1, text="Browse…", command=self.browse)
+        self.browse_btn.grid(row=0, column=2)
+        row1.columnconfigure(1, weight=1)
+
+        row2 = ttk.Frame(self)
+        row2.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(row2, text="Port:").grid(row=0, column=0)
+        self.port_var = tk.StringVar(value="8000")
+        self.port_entry = ttk.Entry(row2, textvariable=self.port_var, width=8)
+        self.port_entry.grid(row=0, column=1, padx=(8, 16))
+        self.start_btn = ttk.Button(row2, text="Start", command=self.start)
+        self.start_btn.grid(row=0, column=2)
+        self.stop_btn = ttk.Button(row2, text="Stop", command=self.stop, state="disabled")
+        self.stop_btn.grid(row=0, column=3, padx=(8, 0))
+
+        self.status_var = tk.StringVar(value="Stopped")
+        ttk.Label(self, textvariable=self.status_var).grid(row=4, column=0, sticky="w", pady=(10, 8))
+
+        self.log = LogView(self)
+        self.log.grid(row=5, column=0, sticky="nsew")
+        self.after(150, self._drain)
+
+    def browse(self):
+        current = os.path.expanduser(self.folder_var.get().strip() or "~")
+        initial = current if os.path.isdir(current) else os.path.expanduser("~")
+        chosen = filedialog.askdirectory(initialdir=initial)
+        if chosen:
+            self.folder_var.set(chosen)
+
+    def start(self):
+        if self.server.running:
+            return
+        folder = self.folder_var.get().strip() or "~"
+        try:
+            port = int(self.port_var.get().strip())
+        except ValueError:
+            self.log.append("Error: port must be a number, for example 8000.")
+            return
+        self.log.append(f"Starting web server for {os.path.expanduser(folder)} on port {port}…")
+        try:
+            folder = self.server.start(folder, port, self._lines.put)
+        except Exception as exc:
+            self.log.append(f"Error: {exc}")
+            return
+        self._set_running(True)
+        local = f"http://localhost:{port}/"
+        network = f"http://{be.lan_address()}:{port}/"
+        self.status_var.set(f"Running — {local}  ·  {network}")
+        self.log.append(f"Serving {folder}")
+        self.log.append(f"Open in a browser: {local} on this computer, or {network} on other devices")
+
+    def stop(self):
+        self.server.stop()
+        self._set_running(False)
+        self.status_var.set("Stopped")
+        self.log.append("Server stopped.")
+
+    def close(self):
+        if self.server.running:
+            self.server.stop()
+
+    def _set_running(self, running):
+        self.start_btn.state(["disabled"] if running else ["!disabled"])
+        self.stop_btn.state(["!disabled"] if running else ["disabled"])
+        self.folder_entry.state(["disabled"] if running else ["!disabled"])
+        self.port_entry.state(["disabled"] if running else ["!disabled"])
+
+    def _drain(self):
+        try:
+            while True:
+                self.log.append(self._lines.get_nowait())
+        except queue.Empty:
+            pass
+        self.after(150, self._drain)
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -266,6 +362,13 @@ class App(tk.Tk):
         notebook.add(FirewallTab(notebook), text="  Firewall  ")
         notebook.add(AntivirusTab(notebook), text="  Antivirus  ")
         notebook.add(AntimalwareTab(notebook), text="  Antimalware  ")
+        self.website_tab = WebsiteTab(notebook)
+        notebook.add(self.website_tab, text="  Website  ")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        self.website_tab.close()
+        self.destroy()
 
 
 def main():

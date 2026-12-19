@@ -28,6 +28,21 @@ jobs:
           print('window ok')
           "
 
+      - name: Test the website server
+        run: |
+          python3 -c "
+          import tempfile, urllib.request, backend
+          folder = tempfile.mkdtemp()
+          open(folder + '/index.html', 'w').write('hello m73mz')
+          server = backend.WebsiteServer()
+          server.start(folder, 8765, print)
+          body = urllib.request.urlopen('http://127.0.0.1:8765/').read().decode()
+          server.stop()
+          assert body == 'hello m73mz', body
+          assert not server.running
+          print('website server ok')
+          "
+
       - name: Build package
         run: sh build-deb.sh
 
