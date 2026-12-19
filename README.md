@@ -1,13 +1,16 @@
 # m73mz
 
-A small desktop app for Debian that puts a few security tasks behind three tabs. It is **not an operating system** and not its own security engine: it is one Python/Tk window that drives the tools Debian already has, and shows you their output instead of making you type commands.
+A small desktop app for Debian that puts a few security tasks behind simple, plain-language buttons. It is **not an operating system** and not its own security engine: it is one Python/Tk window that drives the tools Debian already has, and shows you their output instead of making you type commands.
 
-| Tab | What it drives | What you can do |
+The window is designed to be easy for anyone to use: a big status banner on the Home page says whether the firewall is on, and each task is a large button with everyday wording. Technical details stay hidden under **Show details**.
+
+| Page | What it drives | What you can do |
 | --- | --- | --- |
-| Firewall | `ufw` | Turn the firewall on/off, see its status and rules, change the default incoming policy, add or delete allow/deny/reject/limit rules by port |
-| Antivirus | ClamAV (`freshclam`, `clamscan`) | Update virus signatures, scan a folder, optionally quarantine infected files |
-| Antimalware | `rkhunter`, `chkrootkit` | Check for rootkits, backdoors and local exploits |
-| Website | built-in Python HTTP server | Serve a folder of static website files on a port with Start/Stop and copy the address for this computer or other devices on the network |
+| Home | the app itself | See at a glance whether the firewall is on and what was last checked |
+| Firewall | `ufw` | Turn the firewall on/off, change who can connect from the internet, add or remove rules by port (under advanced settings) |
+| Virus scan | ClamAV (`freshclam`, `clamscan`) | Update the virus list, scan your files or a folder you choose, optionally move harmful files to a safe place |
+| Spyware check | `rkhunter`, `chkrootkit` | Check for rootkits, backdoors and local exploits |
+| My website | built-in Python HTTP server | Show a folder of static website files to other devices at home, open it in the browser, or copy the address for another device |
 
 Privileged actions go through `pkexec`/Polkit, so the app never runs as root and Debian shows its normal password prompt each time.
 
@@ -36,7 +39,9 @@ Debian 12 (bookworm) or newer with a desktop session that has a Polkit agent (GN
 
 ## Notes
 
-- First antivirus use: click **Update signatures** before the first scan.
+- First antivirus use: click **Update virus list** before the first scan.
+- Technical output stays hidden under **Show details** on each page.
+- The firewall page shows **advanced settings** only when you ask for them.
 - **Quarantine** moves infected files to `/var/lib/m73mz/quarantine`. Delete them from there only when you are sure you do not need them.
 - `rkhunter` checks can take a minute or two and print only warnings; `[exit code 0]` with no warnings means nothing was flagged.
 - Without a Polkit agent the privileged buttons fail with a pkexec error in the log; run the app in a normal desktop session or install a Polkit authentication agent.

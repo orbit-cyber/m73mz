@@ -24,8 +24,11 @@ jobs:
           import m73mz
           app = m73mz.App()
           app.update()
-          app.destroy()
+          for key in ('firewall', 'antivirus', 'antimalware', 'website', 'home'):
+              app.show_page(key)
+              app.update()
           print('window ok')
+          app._on_close()
           "
 
       - name: Test the website server

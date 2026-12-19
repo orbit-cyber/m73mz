@@ -95,6 +95,20 @@ def _ufw(args, emit, show_status=False):
     return report(emit, run(argv, elevated=True))
 
 
+def firewall_enabled():
+    """Read ufw's saved state without prompting for a password: True, False or None."""
+    try:
+        with open("/etc/ufw/ufw.conf", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("ENABLED="):
+                    value = line.split("=", 1)[1].strip().strip('"').lower()
+                    return value == "yes"
+    except OSError:
+        return None
+    return None
+
+
 def firewall_status(emit):
     return _ufw(["status", "verbose"], emit)
 

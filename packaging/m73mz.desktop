@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=m73mz
-Comment=Firewall, antivirus and antimalware control panel
+Comment=Easy computer care: firewall, virus scan, spyware check and website sharing
 Exec=m73mz
 Icon=security-high
 Terminal=false
