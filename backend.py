@@ -3406,3 +3406,318 @@ def autostart_pages(argv=None):
     return [key for key, flag in AUTOSTART_FLAGS if flag in args]
 
 
+# ------------------------------------------------------- ssh keys only
+
+SSH_DIR = os.path.join(os.path.expanduser("~"), ".ssh")
+AUTHORIZED_KEYS = os.path.join(SSH_DIR, "authorized_keys")
+OWN_KEY_NAMES = ("id_ed25519", "id_ecdsa", "id_rsa")
+AUTHORIZED_KEY_TYPES = (
+    "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521", "ssh-dss",
+)
+SSH_RESTART_TEXT = ("Restart the remote login service (sudo systemctl restart ssh) for the "
+                    "change to apply.")
+
+
+def parse_authorized_key(line):
+    """type, key, comment and options for one authorized_keys line, or None for other lines."""
+    text = line.strip()
+    if not text or text.startswith("#"):
+        return None
+    padded = " " + text
+    for key_type in AUTHORIZED_KEY_TYPES:
+        marker = " " + key_type + " "
+        index = padded.find(marker)
+        if index == -1:
+            continue
+        after = padded[index + len(marker):].strip().split()
+        if not after:
+            return None
+        return {"type": key_type, "key": after[0], "comment": " ".join(after[1:]),
+                "options": padded[1:index].strip()}
+    return None
+
+
+def authorized_keys():
+    """The keys allowed to log in, with their comment and their line number in the file."""
+    keys = []
+    for number, line in enumerate(_read_text(AUTHORIZED_KEYS).splitlines(), 1):
+        parsed = parse_authorized_key(line)
+        if parsed is not None:
+            parsed["line"] = number
+            keys.append(parsed)
+    return keys
+
+
+def find_own_key():
+    """(private, public) paths of a key pair this computer already has, or None."""
+    for name in OWN_KEY_NAMES:
+        private = os.path.join(SSH_DIR, name)
+        public = private + ".pub"
+        if os.path.isfile(private) and os.path.isfile(public):
+            return private, public
+    return None
+
+
+def _write_authorized_keys(lines, emit):
+    """Write ~/.ssh/authorized_keys through pkexec, owned by you and private to you."""
+    say = emit if emit is not None else (lambda _line: None)
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    text = "".join(line.rstrip("\n") + "\n" for line in lines)
+    fd, temp = tempfile.mkstemp(prefix="m73mz-keys-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        say(f"Writing {AUTHORIZED_KEYS}")
+        script = 'set -e; install -m 600 -o "$1" -g "$2" "$3" "$4"'
+        proc = run(["/bin/sh", "-c", script, "sh", str(os.getuid()), str(os.getgid()),
+                    temp, AUTHORIZED_KEYS], elevated=True)
+        report(say, proc)
+        if proc.returncode != 0:
+            raise RuntimeError("The list of keys could not be written.")
+    finally:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+
+
+def add_authorized_key(public_text, emit=None):
+    """Allow a public key to log in, unless it is already in the list."""
+    text = " ".join(str(public_text).split())
+    parsed = parse_authorized_key(text)
+    if parsed is None:
+        raise ValueError("That does not look like an SSH public key.")
+    lines = _read_text(AUTHORIZED_KEYS).splitlines()
+    for line in lines:
+        existing = parse_authorized_key(line)
+        if existing is not None and existing["key"] == parsed["key"]:
+            return parsed
+    lines.append(text)
+    _write_authorized_keys(lines, emit)
+    return parsed
+
+
+def create_own_key(emit=None):
+    """Create a key pair for this computer when it has none, and allow it to log in."""
+    say = emit if emit is not None else (lambda _line: None)
+    found = find_own_key()
+    if found is not None:
+        say(f"This computer already has a key: {found[0]}")
+        return found
+    ssh_keygen = shutil.which("ssh-keygen")
+    if not ssh_keygen:
+        raise ToolMissing("ssh-keygen", "openssh-client")
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    private = os.path.join(SSH_DIR, "id_ed25519")
+    public = private + ".pub"
+    comment = f"{operator_name()}@{socket.gethostname()}"
+    say(f"$ ssh-keygen -t ed25519 -f {private} -N '' -C {comment}")
+    proc = run([ssh_keygen, "-t", "ed25519", "-f", private, "-N", "", "-C", comment])
+    report(say, proc)
+    if proc.returncode != 0 or not os.path.isfile(public):
+        raise RuntimeError("The key for this computer could not be made.")
+    add_authorized_key(_read_text(public).strip(), emit)
+    return private, public
+
+
+def remove_authorized_key(key, emit=None):
+    """Take one key out of ~/.ssh/authorized_keys, by its key text."""
+    lines = _read_text(AUTHORIZED_KEYS).splitlines()
+    kept = []
+    removed = False
+    for line in lines:
+        parsed = parse_authorized_key(line)
+        if parsed is not None and parsed["key"] == key and not removed:
+            removed = True
+            continue
+        kept.append(line)
+    if not removed:
+        raise ValueError("That key is no longer in the list.")
+    _write_authorized_keys(kept, emit)
+    return True
+
+
+def _replace_sshd_options(lines, wanted):
+    """New sshd_config lines with these options set; missing ones go at the top."""
+    remaining = dict(wanted)
+    kept = []
+    for raw in lines:
+        stripped = raw.strip()
+        parts = stripped.replace("=", " ").split()
+        name = parts[0].lower() if parts and not stripped.startswith("#") else ""
+        match = next((key for key in remaining if key.lower() == name), None)
+        if match is not None:
+            kept.append(f"{match} {remaining.pop(match)}")
+        else:
+            kept.append(raw)
+    for key, value in remaining.items():
+        kept.insert(0, f"{key} {value}")
+    return kept
+
+
+def _write_sshd_config(lines, emit):
+    """Write /etc/ssh/sshd_config through pkexec, keeping a dated backup first."""
+    say = emit if emit is not None else (lambda _line: None)
+    path = SSHD_CONFIG
+    if not os.path.isfile(path):
+        raise RuntimeError("There is no /etc/ssh/sshd_config on this computer.")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = f"{path}.bak-{stamp}"
+    counter = 2
+    while os.path.exists(backup):
+        backup = f"{path}.bak-{stamp}-{counter}"
+        counter += 1
+    fd, temp = tempfile.mkstemp(prefix="m73mz-sshd-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        say(f"Keeping a copy of the old settings as {backup}")
+        script = 'set -e; cp -p "$1" "$2"; cat "$3" > "$1"'
+        proc = run(["/bin/sh", "-c", script, "sh", path, backup, temp], elevated=True)
+        report(say, proc)
+        if proc.returncode != 0:
+            raise RuntimeError("The remote login settings could not be written.")
+    finally:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+    say(f"The old settings were kept as {backup}")
+    say(SSH_RESTART_TEXT)
+    return backup
+
+
+def ssh_keys_only(emit=None):
+    """Turn off password logins, so only the keys in authorized_keys may log in.
+
+    Needs at least one key, so nobody can lock themselves out. Returns the backup path.
+    """
+    if not authorized_keys():
+        raise ValueError("There are no keys yet. Press “Create a key for this computer” first, "
+                         "so you do not lock yourself out.")
+    lines = _read_text(SSHD_CONFIG).splitlines()
+    new_lines = _replace_sshd_options(
+        lines, {"PasswordAuthentication": "no", "PubkeyAuthentication": "yes"})
+    return _write_sshd_config(new_lines, emit)
+
+
+def ssh_passwords_again(emit=None):
+    """Turn password logins back on. Returns the backup path."""
+    lines = _read_text(SSHD_CONFIG).splitlines()
+    new_lines = _replace_sshd_options(lines, {"PasswordAuthentication": "yes"})
+    return _write_sshd_config(new_lines, emit)
+
+
+# ------------------------------------------------------- website traffic
+
+ACCESS_LINE_RE = re.compile(
+    r'^(?P<host>\S+) \S+ \S+ \[(?P<when>[^\]]+)\] "(?P<request>[^"]*)" (?P<status>\d{3})')
+ACCESS_MONTHS = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6, "Jul": 7,
+                 "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
+TRAFFIC_READ_LIMIT = 4 * 1024 * 1024
+TRAFFIC_TOP_PAGES = 5
+
+
+def parse_access_time(text):
+    """The moment of an access log line, e.g. "20/Dec/2026 09:41:02"; None when it is odd."""
+    parts = str(text or "").split()
+    if len(parts) != 2:
+        return None
+    date_parts = parts[0].split("/")
+    clock = parts[1].split(":")
+    if len(date_parts) != 3 or len(clock) != 3:
+        return None
+    month = ACCESS_MONTHS.get(date_parts[1])
+    if month is None:
+        return None
+    try:
+        return datetime.datetime(int(date_parts[2]), month, int(date_parts[0]),
+                                 int(clock[0]), int(clock[1]), int(clock[2]))
+    except ValueError:
+        return None
+
+
+def access_page(request):
+    """The page a logged request asks for: "GET /missing?x=1 HTTP/1.1" becomes "/missing"."""
+    parts = str(request or "").split()
+    if len(parts) < 2:
+        return ""
+    page = parts[1].split("?", 1)[0].split("#", 1)[0]
+    if not page.startswith("/"):
+        return ""
+    return page
+
+
+def count_traffic(text, now=None):
+    """Count the logged visits: how many today and this week, and the pages asked for most."""
+    now = now or datetime.datetime.now()
+    today = now.date()
+    week_start = today - datetime.timedelta(days=today.weekday())
+    visits_today = 0
+    visits_week = 0
+    pages = {}
+    for raw in text.splitlines():
+        match = ACCESS_LINE_RE.match(raw.strip())
+        if not match:
+            continue
+        when = parse_access_time(match.group("when"))
+        if when is None:
+            continue
+        day = when.date()
+        if day == today:
+            visits_today += 1
+        if week_start <= day <= today:
+            visits_week += 1
+        page = access_page(match.group("request"))
+        if page:
+            pages[page] = pages.get(page, 0) + 1
+    top = sorted(pages.items(), key=lambda item: (-item[1], item[0]))[:TRAFFIC_TOP_PAGES]
+    return {"today": visits_today, "week": visits_week, "pages": top,
+            "busiest": top[0][0] if top else ""}
+
+
+def website_traffic(now=None):
+    """The traffic summary worked out from the access log; nothing runs in the background."""
+    path = website_access_log()
+    traffic = {"available": False, "log_path": path, "today": 0, "week": 0, "pages": [],
+               "busiest": ""}
+    try:
+        size = os.path.getsize(path)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            if size > TRAFFIC_READ_LIMIT:
+                fh.seek(size - TRAFFIC_READ_LIMIT)
+                fh.readline()  # the cut left half a line, which is not a whole visit
+            text = fh.read()
+    except OSError:
+        return traffic
+    traffic["available"] = True
+    traffic.update(count_traffic(text, now))
+    return traffic
+
+
+def _visits(count):
+    """“1 visit” or “4 visits”, for the plain-words summary."""
+    return f"{count} visit" if count == 1 else f"{count} visits"
+
+
+def describe_traffic(traffic):
+    """The traffic summary in plain words, for the card on the My website page."""
+    if not traffic.get("available"):
+        return "No visits yet: the log fills up as soon as you start showing your website."
+    today = traffic.get("today", 0)
+    week = traffic.get("week", 0)
+    pages = traffic.get("pages") or []
+    if not today and not week:
+        return "No visits today and none this week yet."
+    if today:
+        text = f"{_visits(today)} today and {_visits(week)} this week."
+    else:
+        text = f"No visits today, {_visits(week)} this week."
+    if pages:
+        asked = ", ".join(f"{page} ({count})" for page, count in pages)
+        text += f" Asked for most: {asked}."
+    return text
+
+

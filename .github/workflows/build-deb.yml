@@ -68,6 +68,18 @@ jobs:
               assert panel.badge.cget('text') == 'Space is low', panel.badge.cget('text')
               assert panel.text.cget('fg') == m73mz.AMBER, 'a low disk is warned in amber'
               panel._show(roomy)
+          website.traffic._show({'available': True, 'log_path': '', 'today': 4, 'week': 9,
+                                 'pages': [('/index.html', 4)], 'busiest': '/index.html'})
+          assert website.traffic.today_var.get().endswith('4'), website.traffic.today_var.get()
+          assert website.traffic.week_var.get().endswith('9'), website.traffic.week_var.get()
+          assert website.traffic.busiest_var.get().endswith('/index.html'), \
+              website.traffic.busiest_var.get()
+          assert website.traffic.badge.cget('text') == 'Visits counted', \
+              website.traffic.badge.cget('text')
+          website.traffic._show({'available': False, 'log_path': '', 'today': 0, 'week': 0,
+                                 'pages': [], 'busiest': ''})
+          assert website.traffic.badge.cget('text') == 'No log yet', \
+              website.traffic.badge.cget('text')
           home.autostart_var.set(True)
           home.save_autostart()
           assert os.path.isfile(backend.autostart_desktop_file()), 'the login entry is written'
@@ -1216,6 +1228,156 @@ jobs:
           again = backend.save_security_report(results, {}, backups, folder=folder, now=now)
           assert again != path, again
           print('helper report ok')
+          "
+
+      - name: Test the website traffic summary
+        run: |
+          python3 -c "
+          import datetime, os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.DATA_DIR = os.path.join(work, 'data')
+          now = datetime.datetime(2026, 5, 20, 10, 0, 0)
+          assert now.weekday() == 2, now
+
+          # No log yet: the summary says so and counts nothing.
+          empty = backend.website_traffic(now)
+          assert empty['available'] is False, empty
+          assert empty['today'] == 0 and empty['week'] == 0, empty
+          assert empty['busiest'] == '' and empty['pages'] == [], empty
+          assert backend.describe_traffic(empty).startswith('No visits yet'), \
+              backend.describe_traffic(empty)
+
+          # One log line: the time and the page asked for are read from it.
+          assert backend.parse_access_time('20/May/2026 09:41:02') == \
+              datetime.datetime(2026, 5, 20, 9, 41, 2)
+          assert backend.parse_access_time('nonsense') is None
+          assert backend.parse_access_time('20/Foo/2026 09:41:02') is None
+          assert backend.access_page('GET /missing HTTP/1.1') == '/missing'
+          assert backend.access_page('GET /about.html?x=1 HTTP/1.1') == '/about.html'
+          assert backend.access_page('GET / HTTP/1.1') == '/'
+          assert backend.access_page('') == ''
+
+          q = chr(34)
+          def visit(host, when, page, code):
+              return '%s - - [%s] %sGET %s HTTP/1.1%s %s -' % (host, when, q, page, q, code)
+
+          # Three visits today, one earlier this week (Monday the 18th), one last week.
+          log = backend.ensure_access_log()
+          lines = [
+              visit('203.0.113.9', '20/May/2026 09:41:02', '/index.html', 200),
+              visit('203.0.113.9', '20/May/2026 09:42:00', '/index.html', 200),
+              visit('203.0.113.5', '20/May/2026 09:45:00', '/missing', 404),
+              visit('203.0.113.5', '18/May/2026 08:00:00', '/index.html', 200),
+              visit('203.0.113.5', '17/May/2026 08:00:00', '/index.html', 200),
+              'not an access line at all',
+          ]
+          with open(log, 'w') as fh:
+              fh.write('\n'.join(lines) + '\n')
+
+          traffic = backend.website_traffic(now)
+          assert traffic['available'] is True, traffic
+          assert traffic['today'] == 3, traffic
+          assert traffic['week'] == 4, traffic
+          assert traffic['busiest'] == '/index.html', traffic
+          assert traffic['pages'][0] == ('/index.html', 3), traffic['pages']
+          assert traffic['pages'][1] == ('/missing', 1), traffic['pages']
+          assert len(traffic['pages']) == 2, traffic['pages']
+          words = backend.describe_traffic(traffic)
+          assert '3 visits today' in words, words
+          assert '4 visits this week' in words, words
+          assert '/index.html' in words, words
+
+          # A day later nothing is counted for today, but the week still holds the visits.
+          later = backend.website_traffic(datetime.datetime(2026, 5, 21, 10, 0, 0))
+          assert later['today'] == 0, later
+          assert later['week'] == 4, later
+
+          # A visit yesterday counts this week and not today.
+          with open(log, 'w') as fh:
+              fh.write(visit('203.0.113.7', '19/May/2026 20:00:00', '/about.html', 200) + '\n')
+          yesterday = backend.website_traffic(now)
+          assert yesterday['today'] == 0, yesterday
+          assert yesterday['week'] == 1, yesterday
+          assert yesterday['busiest'] == '/about.html', yesterday
+          assert backend.describe_traffic(yesterday).startswith('No visits today'), \
+              backend.describe_traffic(yesterday)
+
+          # An empty log is read without a word of complaint.
+          with open(log, 'w'):
+              pass
+          quiet = backend.website_traffic(now)
+          assert quiet['available'] is True, quiet
+          assert quiet['today'] == 0 and quiet['week'] == 0, quiet
+          assert quiet['busiest'] == '', quiet
+          print('website traffic ok')
+          "
+
+      - name: Test the SSH key-only panel
+        run: |
+          python3 -c "
+          import os, shutil, tempfile, backend
+          home = tempfile.mkdtemp()
+          backend.SSH_DIR = os.path.join(home, '.ssh')
+          backend.AUTHORIZED_KEYS = os.path.join(backend.SSH_DIR, 'authorized_keys')
+          parsed = backend.parse_authorized_key('from=\"10.0.0.1\" ssh-ed25519 AAAAC3Nza me@pc')
+          assert parsed == {'type': 'ssh-ed25519', 'key': 'AAAAC3Nza', 'comment': 'me@pc',
+                            'options': 'from=\"10.0.0.1\"'}, parsed
+          assert backend.parse_authorized_key('# a comment') is None
+          assert backend.parse_authorized_key('') is None
+
+          real_run = backend.run
+
+          def fake_run(argv, elevated=False, timeout=300):
+              class Done:
+                  returncode = 0
+                  stdout = ''
+                  stderr = ''
+              if '/bin/sh' not in argv:
+                  return real_run(argv, elevated=elevated, timeout=timeout)
+              script = argv[argv.index('-c') + 1]
+              if 'install -m 600' in script:
+                  shutil.copyfile(argv[-2], argv[-1])
+              elif 'cp -p' in script:
+                  shutil.copy2(argv[-3], argv[-2])
+                  shutil.copyfile(argv[-1], argv[-3])
+              return Done()
+          backend.run = fake_run
+
+          sshd = os.path.join(home, 'sshd_config')
+          open(sshd, 'w').write('Include /etc/ssh/sshd_config.d/*.conf\n'
+                                '#PasswordAuthentication yes\nUsePAM yes\n')
+          backend.SSHD_CONFIG = sshd
+          assert backend.authorized_keys() == []
+          try:
+              backend.ssh_keys_only()
+              raise AssertionError('expected ValueError without keys')
+          except ValueError as exc:
+              assert 'no keys' in str(exc), exc
+
+          backend.add_authorized_key('ssh-ed25519 AAAAC3Nza me@pc')
+          backend.add_authorized_key('ssh-ed25519 AAAAC3Nza me@pc')
+          keys = backend.authorized_keys()
+          assert [k['comment'] for k in keys] == ['me@pc'], keys
+          backup = backend.ssh_keys_only()
+          assert os.path.isfile(backup), backup
+          content = open(sshd).read()
+          assert 'PasswordAuthentication no' in content, content
+          assert 'PubkeyAuthentication yes' in content, content
+          assert 'UsePAM yes' in content, content
+          assert backend.ssh_login_settings()[2] == 'no'
+          backend.ssh_passwords_again()
+          assert 'PasswordAuthentication yes' in open(sshd).read()
+          assert backend.ssh_login_settings()[2] == 'yes'
+
+          if shutil.which('ssh-keygen'):
+              backend.remove_authorized_key('AAAAC3Nza')
+              assert backend.authorized_keys() == []
+              private, public = backend.create_own_key()
+              assert backend.find_own_key() == (private, public)
+              made = backend.authorized_keys()
+              assert len(made) == 1 and made[0]['type'] == 'ssh-ed25519', made
+          print('ssh key panel ok')
           "
 
       - name: Build package

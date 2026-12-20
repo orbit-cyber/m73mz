@@ -377,6 +377,69 @@ class StoragePanel(ttk.Frame):
         self.text_var.set(f"The free space could not be read: {exc}")
 
 
+class TrafficPanel(ttk.Frame):
+    """How many visits the website had today and this week, and the page asked for most."""
+
+    def __init__(self, master, title="Visits to my website"):
+        super().__init__(master, style="Card.TFrame", padding=(18, 12))
+        self._job = None
+        self.columnconfigure(0, weight=1)
+        ttk.Label(self, text=title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.badge = tk.Label(self, text="", font=FONT_TINY, padx=10, pady=4)
+        self.badge.grid(row=0, column=1, sticky="e")
+        self.refresh_btn = ttk.Button(self, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+
+        self.today_var = tk.StringVar(value="Visits today: —")
+        self.week_var = tk.StringVar(value="Visits this week: —")
+        self.busiest_var = tk.StringVar(value="Busiest page: —")
+        counts = ttk.Frame(self, style="CardInner.TFrame")
+        counts.grid(row=1, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        for column, var in enumerate((self.today_var, self.week_var, self.busiest_var)):
+            ttk.Label(counts, textvariable=var, style="RowTitle.TLabel").grid(
+                row=0, column=column, sticky="w", padx=(0, 28))
+
+        self.text_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.text_var, style="CardMuted.TLabel", wraplength=780,
+                  justify="left").grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        self._set_badge("Not read yet", "info")
+
+    def _set_badge(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.badge.configure(text=text, bg=bg, fg=fg)
+
+    def refresh(self):
+        """Read the access log again, on a worker thread so the window never waits."""
+        if self._job is not None:
+            return
+        self._set_badge("Reading…", "info")
+        job = Job(self, QuietLog(), [self.refresh_btn], lambda emit: be.website_traffic(),
+                  on_finish=self._show, on_error=self._failed)
+        self._job = job
+        job.start()
+
+    def _show(self, traffic):
+        self._job = None
+        self.today_var.set(f"Visits today: {traffic['today']}")
+        self.week_var.set(f"Visits this week: {traffic['week']}")
+        self.busiest_var.set(f"Busiest page: {traffic['busiest'] or 'none yet'}")
+        self.text_var.set(be.describe_traffic(traffic))
+        if not traffic["available"]:
+            self._set_badge("No log yet", "info")
+        elif traffic["today"]:
+            self._set_badge("Visits counted", "ok")
+        else:
+            self._set_badge("No visits today", "info")
+
+    def _failed(self, exc):
+        self._job = None
+        self.today_var.set("Visits today: —")
+        self.week_var.set("Visits this week: —")
+        self.busiest_var.set("Busiest page: —")
+        self.text_var.set(f"The visits could not be read: {exc}")
+        self._set_badge("Could not read", "warn")
+
+
 class HomePage(ttk.Frame):
     """Friendly dashboard: how protected this computer is, and a button for every job."""
 
@@ -992,6 +1055,7 @@ class SecurityPage(BasePage):
         self._update_preview()
         self._update_integrity_summary()
         self._refresh_intrusion_view()
+        self._refresh_ssh_panel()
 
     def save_report(self):
         """Save the report into the home folder; without a checkup, run one first."""
@@ -1027,6 +1091,157 @@ class SecurityPage(BasePage):
             be.open_file(self._report_path)
         except Exception as exc:
             self.set_status(f"The report could not be opened: {exc}", "bad")
+
+    def _build_ssh_keys(self):
+        card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
+        card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="Only people I choose", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(card, style="CardMuted.TLabel", wraplength=540, justify="left",
+                  text="Lets you log in to this computer from another computer with a key "
+                       "instead of a password.").grid(row=1, column=0, sticky="w", pady=(4, 8))
+        self.ssh_var = tk.StringVar(value="")
+        ttk.Label(card, textvariable=self.ssh_var, style="CardMuted.TLabel", wraplength=540,
+                  justify="left").grid(row=2, column=0, sticky="w", pady=(0, 6))
+
+        first = ttk.Frame(card, style="CardInner.TFrame")
+        first.grid(row=3, column=0, sticky="w")
+        self.keys_only_btn = ttk.Button(first, text="Allow only keys, no passwords",
+                                         command=self.use_only_keys)
+        self.keys_only_btn.grid(row=0, column=0)
+        self.make_key_btn = ttk.Button(first, text="Create a key for this computer",
+                                        command=self.create_key)
+        self.make_key_btn.grid(row=0, column=1, padx=(10, 0))
+
+        self.ssh_keys = ttk.Treeview(card, columns=("comment", "type"), show="headings",
+                                      height=3, selectmode="browse")
+        for column, heading, width in (("comment", "Comment", 360), ("type", "Kind of key", 150)):
+            self.ssh_keys.heading(column, text=heading)
+            self.ssh_keys.column(column, width=width, anchor="w")
+        self.ssh_keys.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self.ssh_keys.bind("<<TreeviewSelect>>", lambda _event: self._update_ssh_buttons())
+
+        second = ttk.Frame(card, style="CardInner.TFrame")
+        second.grid(row=5, column=0, sticky="w", pady=(8, 0))
+        self.remove_key_btn = ttk.Button(second, text="Remove chosen key",
+                                          command=self.remove_key, state="disabled")
+        self.remove_key_btn.grid(row=0, column=0)
+        self.password_btn = ttk.Button(second, text="Switch password login back on",
+                                        command=self.allow_passwords, state="disabled")
+        self.password_btn.grid(row=0, column=1, padx=(10, 0))
+
+        self._ssh_keys_rows = {}
+        self._ssh_installed = False
+        self._ssh_password_auth = None
+        self._ssh_has_own_key = False
+        self._refresh_ssh_panel()
+
+    def _ssh_buttons(self):
+        return [self.keys_only_btn, self.make_key_btn, self.remove_key_btn, self.password_btn]
+
+    def _refresh_ssh_panel(self):
+        installed, _root, password_auth = be.ssh_login_settings()
+        keys = be.authorized_keys()
+        own = be.find_own_key()
+        for item in self.ssh_keys.get_children():
+            self.ssh_keys.delete(item)
+        self._ssh_keys_rows = {}
+        for key in keys:
+            iid = self.ssh_keys.insert("", "end", values=(
+                key["comment"] or "(no comment)", key["type"]))
+            self._ssh_keys_rows[iid] = key
+        if not installed:
+            self.ssh_var.set("Remote login (SSH) is not installed on this computer, so nobody "
+                             "can log in from another computer yet.")
+        else:
+            count = len(keys)
+            word = "key" if count == 1 else "keys"
+            if password_auth == "no":
+                text = (f"Password logins are off. Only the {count} {word} in the list can log "
+                        "in." if count else
+                        "Password logins are off, but no key can log in. Create a key for this "
+                        "computer first.")
+            else:
+                text = (f"Password logins are on. {count} {word} can also log in without a "
+                        "password." if count else
+                        "Password logins are on. No key can log in yet.")
+            text += (" This computer has its own key." if own else
+                     " This computer has no key of its own yet.")
+            self.ssh_var.set(text)
+        self._ssh_installed = installed
+        self._ssh_password_auth = password_auth
+        self._ssh_has_own_key = own is not None
+        self._update_ssh_buttons()
+
+    def _update_ssh_buttons(self):
+        installed = self._ssh_installed
+        self.keys_only_btn.state(
+            ["!disabled"] if installed and self._ssh_password_auth != "no" else ["disabled"])
+        self.make_key_btn.state(
+            ["!disabled"] if installed and not self._ssh_has_own_key else ["disabled"])
+        self.password_btn.state(
+            ["!disabled"] if installed and self._ssh_password_auth == "no" else ["disabled"])
+        self.remove_key_btn.state(
+            ["!disabled"] if installed and self.ssh_keys.selection() else ["disabled"])
+
+    def use_only_keys(self):
+        self.run_job(be.ssh_keys_only, self._ssh_buttons(),
+                     "Turning off password logins… Please enter your password if asked.",
+                     on_finish=self._ssh_changed, on_error=self._ssh_failed)
+
+    def allow_passwords(self):
+        if not messagebox.askyesno(
+                "Switch password login back on?",
+                "People will again be able to log in from another computer with the password "
+                "of a user on this computer, not only with a key.\n\nSwitch it back on?"):
+            return
+        self.run_job(be.ssh_passwords_again, self._ssh_buttons(),
+                     "Switching password login back on… Please enter your password if asked.",
+                     on_finish=self._ssh_changed, on_error=self._ssh_failed)
+
+    def create_key(self):
+        self.run_job(be.create_own_key, self._ssh_buttons(),
+                     "Making a key for this computer… Please enter your password if asked.",
+                     on_finish=self._ssh_key_made, on_error=self._ssh_failed)
+
+    def _ssh_key_made(self, paths):
+        self._refresh_ssh_panel()
+        self.set_status(f"A key was made for this computer ({paths[0]}) and added to the list "
+                        "of keys that may log in.", "ok")
+
+    def remove_key(self):
+        selection = self.ssh_keys.selection()
+        if not selection or selection[0] not in self._ssh_keys_rows:
+            return
+        key = self._ssh_keys_rows[selection[0]]
+        label = key["comment"] or "this key"
+        question = f"The key “{label}” will no longer be able to log in to this computer."
+        if self._ssh_password_auth == "no" and len(self._ssh_keys_rows) == 1:
+            question += ("\n\nIt is the last key and password logins are off, so after this "
+                         "only a key you add another way can log in.")
+        question += "\n\nRemove it?"
+        if not messagebox.askyesno("Remove this key?", question):
+            return
+        self.run_job(lambda emit: be.remove_authorized_key(key["key"], emit),
+                     self._ssh_buttons(),
+                     "Removing the key… Please enter your password if asked.",
+                     on_finish=self._ssh_key_removed, on_error=self._ssh_failed)
+
+    def _ssh_key_removed(self, _result):
+        self._refresh_ssh_panel()
+        self.set_status("The key was removed. It can no longer log in to this computer.", "ok")
+
+    def _ssh_changed(self, backup):
+        self._refresh_ssh_panel()
+        self.show_details(True)
+        self.set_status(
+            "Done. Restart the remote login service (sudo systemctl restart ssh) for the "
+            f"change to apply. The old settings were kept as {backup}.", "ok")
+
+    def _ssh_failed(self, exc):
+        self.show_details(True)
+        self.set_status(f"That did not work: {exc}", "bad")
 
     def _preset_ports(self):
         try:
@@ -1569,13 +1784,14 @@ class SecurityPage(BasePage):
         self.scroll.clear()
         self._build_preset()
         self._build_intrusion()
+        self._build_ssh_keys()
         self._build_integrity()
         if not self._results:
             ttk.Label(self.scroll.inner, text="Nothing has been checked yet.").grid(
-                row=3, column=0, sticky="w")
+                row=4, column=0, sticky="w")
             self.scroll.bind_wheel()
             return
-        for index, item in enumerate(self._results, 3):
+        for index, item in enumerate(self._results, 4):
             self._add_row(index, item)
         self.scroll.bind_wheel()
 
@@ -2134,6 +2350,8 @@ class WebsitePage(BasePage):
 
         self.storage = StoragePanel(self.body, self._site_folder, "Storage for my website")
         self.storage.grid(row=8, column=0, sticky="ew", pady=(16, 0))
+        self.traffic = TrafficPanel(self.body)
+        self.traffic.grid(row=9, column=0, sticky="ew", pady=(16, 0))
 
         self._refresh_lock_summary()
         self._show_stopped_status()
@@ -2144,6 +2362,7 @@ class WebsitePage(BasePage):
 
     def on_show(self):
         self.storage.refresh()
+        self.traffic.refresh()
 
     def _open_backups(self):
         self.app.show_page("backups")
