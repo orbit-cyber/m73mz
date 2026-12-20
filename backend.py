@@ -34,6 +34,8 @@ import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 QUARANTINE_DIR = "/var/lib/m73mz/quarantine"
+QUARANTINE_RECORD = "quarantine.json"
+INFECTED_LINE_RE = re.compile(r"^(?P<path>.+): (?P<signature>.+) FOUND$")
 PORT_RE = re.compile(r"^\d{1,5}(:\d{1,5})?$")
 
 
@@ -169,6 +171,119 @@ def firewall_delete_rule(action, port, proto, emit):
                 emit, show_status=True)
 
 
+RULE_ACTION_WORDS = {"ALLOW": "Allows", "DENY": "Blocks", "REJECT": "Refuses",
+                      "LIMIT": "Allows slowly"}
+RULE_DIRECTION_WORDS = {"IN": "in", "OUT": "out", "FWD": "through"}
+
+
+def describe_rule_action(action):
+    """Plain words for a ufw action column: "ALLOW IN" becomes "Allows in"."""
+    parts = str(action or "").split()
+    if not parts:
+        return str(action or "")
+    word = RULE_ACTION_WORDS.get(parts[0].upper(), parts[0].title())
+    if len(parts) > 1:
+        word += " " + RULE_DIRECTION_WORDS.get(parts[1].upper(), parts[1].lower())
+    return word
+
+
+def parse_rule_target(target):
+    """The port and protocol of a ufw "To" column: "22/tcp" becomes ("22", "tcp")."""
+    text = str(target or "").strip()
+    if text.endswith(" (v6)"):
+        text = text[:-len(" (v6)")].strip()
+    if "/" in text:
+        port, _sep, proto = text.rpartition("/")
+        return port.strip(), proto.strip().lower()
+    return text, "any"
+
+
+def _strip_v6(text):
+    return text.replace(" (v6)", "").strip()
+
+
+def _without_v6_twins(rules):
+    """Leave out the "(v6)" copy of a rule, because ufw deletes both copies together."""
+    plain = {(_strip_v6(rule["to"]), rule["action"], _strip_v6(rule["from"]))
+             for rule in rules if " (v6)" not in rule["to"] and " (v6)" not in rule["from"]}
+    kept = []
+    for rule in rules:
+        is_v6 = " (v6)" in rule["to"] or " (v6)" in rule["from"]
+        key = (_strip_v6(rule["to"]), rule["action"], _strip_v6(rule["from"]))
+        if is_v6 and key in plain:
+            continue
+        kept.append(rule)
+    return kept
+
+
+def parse_firewall_status(text):
+    """The default policy and the numbered rules in the output of ufw status verbose/numbered."""
+    default = ""
+    rules = []
+    numbered = False
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if line.startswith("@@"):
+            numbered = line == "@@numbered@@"
+            continue
+        if not line:
+            continue
+        if not numbered:
+            if line.startswith("Default:"):
+                default = " ".join(line[len("Default:"):].split())
+            continue
+        match = re.match(r"^\[\s*(\d+)\]\s+(.+)$", line)
+        if not match:
+            continue
+        fields = re.split(r"\s{2,}", match.group(2).strip())
+        if len(fields) < 3:
+            continue
+        to, action, source = fields[0], fields[1], " ".join(fields[2:])
+        port, protocol = parse_rule_target(to)
+        rules.append({
+            "number": int(match.group(1)),
+            "to": to,
+            "port": port,
+            "protocol": protocol,
+            "action": describe_rule_action(action),
+            "from": source,
+        })
+    return {"default": default, "rules": _without_v6_twins(rules)}
+
+
+def firewall_rules(emit=None):
+    """Read the rules ufw has with ufw status, which asks for a password."""
+    ufw = _require("ufw", "ufw")
+    say = emit if emit is not None else (lambda _line: None)
+    say("$ ufw status verbose · ufw status numbered")
+    script = '"$1" status verbose; echo "@@numbered@@"; "$1" status numbered'
+    proc = run(["/bin/sh", "-c", script, "sh", ufw], elevated=True)
+    report(say, proc)
+    if proc.returncode != 0:
+        raise RuntimeError("The firewall rules could not be read.")
+    return parse_firewall_status(proc.stdout)
+
+
+def firewall_remove_rule(number, emit=None):
+    """Delete a numbered ufw rule, then print the list that is left."""
+    ufw = _require("ufw", "ufw")
+    say = emit if emit is not None else (lambda _line: None)
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        raise ValueError("The rule number must be a whole number.")
+    if number < 1:
+        raise ValueError("The rule number must be 1 or more.")
+    say(f"$ ufw --force delete {number}")
+    script = ('"$1" --force delete "$2" || exit 1; "$1" status verbose; echo "@@numbered@@"; '
+              '"$1" status numbered')
+    proc = run(["/bin/sh", "-c", script, "sh", ufw, str(number)], elevated=True)
+    report(say, proc)
+    if proc.returncode != 0:
+        raise RuntimeError("The rule could not be removed.")
+    return parse_firewall_status(proc.stdout)
+
+
 def hosting_preset_commands(website_port, minecraft_port, rcon_port, allow_ssh):
     """What the hosting firewall preset will do, as (description, ufw arguments) pairs."""
     try:
@@ -234,21 +349,173 @@ def update_signatures(emit):
     return code
 
 
+def parse_infected_line(line):
+    """The file path in a clamscan "… FOUND" line, or "" for any other line."""
+    match = INFECTED_LINE_RE.match(str(line or "").strip())
+    return match.group("path") if match else ""
+
+
 def scan(paths, emit, quarantine=False):
     clamscan = _require("clamscan", "clamav")
     args = [clamscan, "-r"]
     if quarantine:
-        prep = run(["install", "-d", "-m", "0700", QUARANTINE_DIR], elevated=True)
+        # The folder stays the user's own (mode 0700), so the Quarantine page can list
+        # and put files back without asking for a password again.
+        script = 'set -e; install -d -m 700 -o "$1" -g "$2" "$3"; chown "$1:$2" "$3"'
+        prep = run(["/bin/sh", "-c", script, "sh", str(os.getuid()), str(os.getgid()),
+                    QUARANTINE_DIR], elevated=True)
         if prep.returncode != 0:
             return report(emit, prep)
         args += ["--move", QUARANTINE_DIR]
     args += list(paths)
     emit("$ clamscan " + " ".join(args[1:]))
-    code = stream(args, emit, elevated=quarantine)
+    infected = []
+
+    def watch(line):
+        emit(line)
+        path = parse_infected_line(line)
+        if path:
+            infected.append(path)
+
+    code = stream(args, watch if quarantine else emit, elevated=quarantine)
     emit(f"[exit code {code}]")
     if code == 1:
         emit("clamscan found infected files.")
+    if quarantine and infected:
+        remember_quarantined(infected, emit)
     return code
+
+
+# ------------------------------------------------- quarantine
+
+def quarantine_record_file():
+    return os.path.join(CONFIG_DIR, QUARANTINE_RECORD)
+
+
+def read_quarantine_record():
+    """What the scans wrote down about the files they moved: name -> from, moved, when."""
+    try:
+        with open(quarantine_record_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {name: entry for name, entry in data.items() if isinstance(entry, dict)}
+
+
+def save_quarantine_record(record):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = quarantine_record_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(record, fh, indent=1)
+    os.replace(part, quarantine_record_file())
+
+
+def remember_quarantined(infected_paths, emit=None):
+    """Write down where each file the scan just moved came from, when, and how big it is."""
+    say = emit if emit is not None else (lambda _line: None)
+    record = read_quarantine_record()
+    stamp = time.time()
+    for path in infected_paths:
+        path = os.path.abspath(str(path))
+        name = os.path.basename(path.rstrip("/"))
+        if not name:
+            continue
+        stored = os.path.join(QUARANTINE_DIR, name)
+        try:
+            size = os.path.getsize(stored)
+        except OSError:
+            say(f"Could not find {name} in {QUARANTINE_DIR} after the scan.")
+            continue
+        record[name] = {"from": path, "moved": format_time(stamp), "when": stamp,
+                        "size": size}
+        say(f"Moved {name} to the quarantine folder (it came from {path}).")
+    if record:
+        save_quarantine_record(record)
+    return record
+
+
+def list_quarantined():
+    """The files in the quarantine folder, newest first, with where they came from.
+
+    The names and sizes are read from the folder and when they moved from the scan's
+    record, falling back to the file's own date when there is no record.
+    """
+    record = read_quarantine_record()
+    try:
+        names = os.listdir(QUARANTINE_DIR)
+    except FileNotFoundError:
+        return []
+    except PermissionError as exc:
+        raise PermissionError(
+            "The quarantine folder can only be read after a scan moves something there. "
+            "Run a virus scan with “Move harmful files to a safe place” ticked, then press "
+            "Refresh.") from exc
+    items = []
+    for name in names:
+        path = os.path.join(QUARANTINE_DIR, name)
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        entry = record.get(name) or {}
+        items.append({
+            "name": name,
+            "path": path,
+            "from": entry.get("from") or "",
+            "when": entry.get("when") or info.st_mtime,
+            "moved": entry.get("moved") or format_time(info.st_mtime),
+            "size": info.st_size,
+            "size_text": format_size(info.st_size),
+        })
+    items.sort(key=lambda item: item["when"], reverse=True)
+    return items
+
+
+def restore_quarantined(name, emit=None):
+    """Put a quarantined file back where the scan moved it from. Returns where it went."""
+    say = emit if emit is not None else (lambda _line: None)
+    name = os.path.basename(str(name))
+    source = os.path.join(QUARANTINE_DIR, name)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(f"{name} is no longer in the quarantine folder.")
+    record = read_quarantine_record()
+    origin = (record.get(name) or {}).get("from") or ""
+    if not origin:
+        raise RuntimeError(f"The scan did not write down where {name} came from, so it stays "
+                           "in the quarantine folder.")
+    origin = os.path.abspath(origin)
+    if os.path.exists(origin):
+        raise FileExistsError(f"There is already a file at {origin}, so {name} was not put "
+                              "back. Move or delete that file first, then try again.")
+    parent = os.path.dirname(origin)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    say(f"Putting {name} back at {origin}")
+    shutil.move(source, origin)
+    record.pop(name, None)
+    save_quarantine_record(record)
+    say(f"Put {name} back at {origin}.")
+    return origin
+
+
+def delete_quarantined(name, emit=None):
+    """Delete a quarantined file for good. Returns its name."""
+    say = emit if emit is not None else (lambda _line: None)
+    name = os.path.basename(str(name))
+    source = os.path.join(QUARANTINE_DIR, name)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(f"{name} is no longer in the quarantine folder.")
+    os.remove(source)
+    say(f"Deleted {name} for good.")
+    record = read_quarantine_record()
+    if name in record:
+        del record[name]
+        save_quarantine_record(record)
+    return name
 
 
 # ------------------------------------------------------------ antimalware
@@ -1346,6 +1613,95 @@ def apply_server_hardening(server_folder, plan, emit=None):
     log_action("harden", "Made the Minecraft server safer: "
                          + ", ".join(change["key"] for change in plan.get("changes", [])))
     return backup
+
+
+# ------------------------------------------------ editing the server settings
+
+SERVER_SETTINGS_FIELDS = (
+    {"key": "motd", "label": "Message of the day", "kind": "text",
+     "default": "A Minecraft Server"},
+    {"key": "max-players", "label": "Maximum players", "kind": "number",
+     "min": 1, "max": 100, "default": "20"},
+    {"key": "view-distance", "label": "View distance", "kind": "number",
+     "min": 3, "max": 32, "default": "10"},
+    {"key": "difficulty", "label": "Difficulty", "kind": "choice",
+     "choices": ("peaceful", "easy", "normal", "hard"), "default": "easy"},
+    {"key": "gamemode", "label": "Gamemode", "kind": "choice",
+     "choices": ("survival", "creative", "adventure", "spectator"), "default": "survival"},
+    {"key": "server-port", "label": "Server port", "kind": "number",
+     "min": 1024, "max": 65535, "default": "25565"},
+)
+
+
+def read_server_settings(server_folder):
+    """The settings shown for editing, from server.properties with defaults where unset."""
+    props = server_properties(server_folder)
+    values = {}
+    for field in SERVER_SETTINGS_FIELDS:
+        values[field["key"]] = props.get(field["key"], field["default"])
+    return values
+
+
+def validate_server_settings(values):
+    """Problems with the edited values, said in plain words. An empty list means they are fine."""
+    problems = []
+    for field in SERVER_SETTINGS_FIELDS:
+        value = str(values.get(field["key"], "")).strip()
+        if field["kind"] == "number":
+            try:
+                number = int(value)
+            except ValueError:
+                problems.append(f"{field['label']} must be a whole number, not “{value}”.")
+                continue
+            if not field["min"] <= number <= field["max"]:
+                problems.append(f"{field['label']} must be between {field['min']} and "
+                                f"{field['max']}.")
+        elif field["kind"] == "choice":
+            if value not in field["choices"]:
+                allowed = ", ".join(field["choices"])
+                problems.append(f"{field['label']} must be one of: {allowed}.")
+    return problems
+
+
+def save_server_settings(server_folder, values, emit=None):
+    """Write only the editable settings back into server.properties, keeping everything else.
+
+    Comments, other settings and the order of the lines stay as they are. Returns the list of
+    keys that changed. Refuses when there is no server.properties yet.
+    """
+    folder = os.path.expanduser(server_folder)
+    path = os.path.join(folder, "server.properties")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            "That folder has no server.properties yet. Start the server once so it writes one, "
+            "stop it, and then edit the settings.")
+    wanted = {field["key"]: str(values.get(field["key"], "")).strip()
+              for field in SERVER_SETTINGS_FIELDS}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    changed = []
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key in wanted:
+            if lines[index] != f"{key}={wanted[key]}":
+                changed.append(key)
+            lines[index] = f"{key}={wanted.pop(key)}"
+    for key, value in wanted.items():
+        lines.append(f"{key}={value}")
+        changed.append(key)
+    if not changed:
+        say = emit if emit is not None else (lambda _line: None)
+        say("Nothing to change — the settings are already saved like this.")
+        return []
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(part, path)
+    log_action("settings", "Changed the Minecraft server settings: " + ", ".join(changed))
+    return changed
 
 
 # ------------------------------------------------- sharing links (tunnels)
@@ -2988,6 +3344,7 @@ def default_schedule():
         "weekday": 0,
         "time": "03:00",
         "jobs": {job: True for job in SCHEDULE_JOB_ORDER},
+        "notify": False,
         "last": {},
         "next": "",
         "site_folder": "",
@@ -3019,6 +3376,7 @@ def read_schedule():
     if not isinstance(data, dict):
         return state
     state["enabled"] = bool(data.get("enabled"))
+    state["notify"] = bool(data.get("notify"))
     if data.get("frequency") in ("daily", "weekly"):
         state["frequency"] = data["frequency"]
     try:
@@ -3191,6 +3549,10 @@ def run_schedule_now(emit=None, now=None):
     server = state.get("server_folder") or default_minecraft_folder()
     results = run_scheduled_jobs(jobs, site, server, say)
     record_schedule_run(state, results, now)
+    try:
+        notify_schedule_run(results, say)
+    except Exception as exc:  # a message that cannot be shown must not undo the run
+        say(f"The desktop message could not be shown: {exc}")
     return results
 
 
@@ -3779,6 +4141,41 @@ def website_visitors(now=None, limit=VISITOR_LIMIT):
     return report
 
 
+# ------------------------------------------------------ website visits panel
+
+REFUSED_STATUSES = (401, 403, 404)
+
+
+def visit_answer(status):
+    """Whether a visit was let in or refused, in plain words (401, 403, 404 are refused)."""
+    return "Refused" if int(status) in REFUSED_STATUSES else "Allowed"
+
+
+def website_visit_report(now=None, limit=VISITOR_LIMIT):
+    """How many visits came in today and were refused, and the last visits in plain words."""
+    now = now or datetime.datetime.now()
+    path = website_access_log()
+    report = {"available": False, "log_path": path, "today": 0, "refused": 0,
+              "visits": []}
+    text = read_website_access_log()
+    if text is None:
+        return report
+    report["available"] = True
+    visits = parse_access_visits(text)
+    for visit in visits:
+        if visit["when"].date() != now.date():
+            continue
+        report["today"] += 1
+        if visit["status"] in REFUSED_STATUSES:
+            report["refused"] += 1
+    report["visits"] = [{"time": format_time(visit["when"].timestamp()),
+                         "address": visit["address"], "page": visit["page"],
+                         "status": visit["status"],
+                         "answer": visit_answer(visit["status"])}
+                        for visit in list(reversed(visits))[:limit]]
+    return report
+
+
 # ------------------------------------------------ minecraft server service
 
 SERVER_UNIT = "m73mz-minecraft"
@@ -3915,6 +4312,143 @@ def restart_server_service(emit=None):
         raise RuntimeError("systemd could not restart the Minecraft server.")
     say("The Minecraft server is running again.")
     return True
+
+
+# ------------------------------------------------- schedule: desktop messages
+
+NOTIFY_APP = "m73mz"
+NOTIFY_PACKAGE = "libnotify-bin"
+
+
+def notifier_name():
+    """The program that shows a desktop message here, or "" when there is none."""
+    for name in ("notify-send", "gdbus", "zenity", "kdialog"):
+        if has_tool(name):
+            return name
+    return ""
+
+
+def notifications_available():
+    """Whether a desktop message can be shown on this computer."""
+    return notifier_name() != ""
+
+
+def notification_args(name, title, body):
+    """The command line that shows one message with the named notifier."""
+    if name == "notify-send":
+        return ["notify-send", "-a", NOTIFY_APP, str(title), str(body)]
+    if name == "gdbus":
+        return ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                "--object-path", "/org/freedesktop/Notifications",
+                "--method", "org.freedesktop.Notifications.Notify",
+                NOTIFY_APP, "0", "", str(title), str(body), "[]", "{}", "8000"]
+    if name == "zenity":
+        return ["zenity", "--notification", "--text", f"{title} — {body}"]
+    return ["kdialog", "--passivepopup", f"{title}\n{body}", "8"]
+
+
+def describe_notifications():
+    """Whether desktop messages can be shown here, in plain words."""
+    name = notifier_name()
+    if name:
+        return f"Desktop messages work on this computer, through {name}."
+    return ("Desktop messages are not available here. Install notify-send with: "
+            "sudo apt install libnotify-bin")
+
+
+def send_notification(title, body, emit=None):
+    """Show one desktop message through notify-send, or the desktop's own notifier."""
+    say = emit if emit is not None else (lambda _line: None)
+    name = notifier_name()
+    if not name:
+        raise RuntimeError("There is no desktop notifier here. Install notify-send with: "
+                           "sudo apt install libnotify-bin")
+    argv = notification_args(name, title, body)
+    say(f"Showing a desktop message with {name}")
+    proc = run(argv, timeout=20)
+    report(say, proc)
+    if proc.returncode != 0:
+        raise RuntimeError(f"The desktop message could not be shown with {name}.")
+    return name
+
+
+def schedule_notice(results):
+    """Title and body telling what the scheduled run did, one line per job."""
+    lines = []
+    for job in SCHEDULE_JOB_ORDER:
+        entry = (results or {}).get(job)
+        if not isinstance(entry, dict):
+            continue
+        outcome = "went well" if entry.get("ok") else "needs a look"
+        detail = str(entry.get("detail") or "").strip()
+        line = f"{SCHEDULE_JOB_NAMES[job]}: {outcome}"
+        if detail:
+            line += f" — {detail}"
+        lines.append(line)
+    if not lines:
+        return "m73mz scheduled care", "Nothing ran this time."
+    return "m73mz scheduled care finished", "\n".join(lines)
+
+
+def notify_schedule_run(results, emit=None):
+    """Send the message after a scheduled run, when it is switched on in the schedule."""
+    say = emit if emit is not None else (lambda _line: None)
+    if not read_schedule().get("notify"):
+        say("Messages about scheduled jobs are switched off in the schedule.")
+        return False
+    if not notifications_available():
+        say("No desktop notifier was found, so no message can be shown. "
+            "Install notify-send with: sudo apt install libnotify-bin")
+        return False
+    title, body = schedule_notice(results)
+    send_notification(title, body, say)
+    return True
+
+
+def send_test_notification(emit=None):
+    """A short message so the user can see that desktop messages work here."""
+    return send_notification(
+        "m73mz", "A test message. Messages about scheduled jobs will look like this.", emit)
+
+
+# ------------------------------------------------- folders chosen by the user
+
+FOLDERS_FILE = "folders.json"
+
+
+def folders_config_path():
+    return os.path.join(CONFIG_DIR, FOLDERS_FILE)
+
+
+def saved_folders():
+    """The website folder and Minecraft folder chosen last time, if any.
+
+    Returns {"website": ..., "minecraft": ...} with only the ones that were saved.
+    """
+    try:
+        with open(folders_config_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    saved = {}
+    for name in ("website", "minecraft"):
+        value = data.get(name)
+        if isinstance(value, str) and value.strip():
+            saved[name] = value.strip()
+    return saved
+
+
+def save_folders(site_folder, server_folder):
+    """Remember the two folders so every page uses them now and after a restart."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = folders_config_path()
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump({"website": str(site_folder or "").strip(),
+                   "minecraft": str(server_folder or "").strip()}, fh, indent=1)
+    os.replace(part, path)
 
 
 

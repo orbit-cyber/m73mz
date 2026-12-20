@@ -28,7 +28,7 @@ jobs:
                                                       'deb_url': '', 'deb_name': ''}
           app = m73mz.App()
           app.update()
-          for key in ('security', 'schedule', 'firewall', 'antivirus', 'antimalware', 'website', 'server', 'backups', 'minecraft', 'players', 'moderation', 'home'):
+          for key in ('security', 'schedule', 'firewall', 'antivirus', 'quarantine', 'antimalware', 'website', 'server', 'backups', 'minecraft', 'players', 'moderation', 'home'):
               app.show_page(key)
               app.update()
           plugins = app.pages['minecraft']
@@ -80,6 +80,21 @@ jobs:
                                  'pages': [], 'busiest': ''})
           assert website.traffic.badge.cget('text') == 'No log yet', \
               website.traffic.badge.cget('text')
+          website.site_visits._show({'available': True, 'log_path': '', 'today': 3, 'refused': 1,
+                                     'visits': [{'time': '20 Dec 2026 09:00', 'address': '10.0.0.5',
+                                                 'page': '/index.html', 'status': 200,
+                                                 'answer': 'Allowed'}]})
+          assert website.site_visits.today_var.get().endswith('3'), \
+              website.site_visits.today_var.get()
+          assert website.site_visits.refused_var.get().endswith('1'), \
+              website.site_visits.refused_var.get()
+          assert website.site_visits.badge.cget('text') == 'Refused visits', \
+              website.site_visits.badge.cget('text')
+          assert len(website.site_visits.visits.get_children()) == 1
+          website.site_visits._show({'available': False, 'log_path': '', 'today': 0, 'refused': 0,
+                                     'visits': []})
+          assert website.site_visits.badge.cget('text') == 'Not started', \
+              website.site_visits.badge.cget('text')
           home.autostart_var.set(True)
           home.save_autostart()
           assert os.path.isfile(backend.autostart_desktop_file()), 'the login entry is written'
@@ -96,7 +111,37 @@ jobs:
           home.save_autostart()
           assert not os.path.isfile(backend.autostart_desktop_file()), 'the login entry is removed'
           assert home._autostart_boxes[0].instate(['disabled']), 'the server options are greyed out'
+          schedule = app.pages['schedule']
+          assert schedule.notify_text_var.get(), 'the notification card says whether messages work'
+          assert schedule.test_notify_btn.instate(['!disabled']) == \
+              backend.notifications_available(), 'the test button shows only with a notifier'
           app.update()
+          settings_page = app.pages['server']
+          settings_page.refresh_settings()
+          assert settings_page.settings_vars['motd'].get() == 'A Minecraft Server', \
+              settings_page.settings_vars['motd'].get()
+          settings_page.settings_vars['max-players'].set('lots')
+          settings_page.save_settings()
+          assert 'not saved' in settings_page.status_var.get() \
+              and 'Maximum players' in settings_page.status_var.get(), \
+              settings_page.status_var.get()
+          assert settings_page.settings_vars['max-players'].get() == 'lots', \
+              'the bad value stays in the box for fixing'
+          website.folder_var.set('/tmp/my-pages')
+          app.pages['server'].folder_var.set('/tmp/my-server')
+          assert settings_page.settings_vars['max-players'].get() == '20', \
+              'the settings are read again when the folder changes'
+          assert app.pages['minecraft'].folder_var is app.server_folder, \
+              'every page shares the Minecraft folder'
+          assert app.pages['players'].folder_var is app.server_folder
+          assert app.pages['moderation'].folder_var is app.server_folder
+          assert app.pages['server'].folder_entry.cget('textvariable') == str(app.server_folder), \
+              'the Minecraft page shows the same folder as every other page'
+          app._save_folders()
+          assert backend.saved_folders() == {'website': '/tmp/my-pages',
+                                            'minecraft': '/tmp/my-server'}, backend.saved_folders()
+          assert app.pages['backups']._site_folder() == '/tmp/my-pages', \
+              'the backups page uses the same website folder'
           print('window ok')
           app._on_close()
           "
@@ -354,6 +399,92 @@ jobs:
           again = backend.harden_plan(folder)
           assert [change['key'] for change in again['changes']] == ['rcon.password'], again
           print('server hardening ok')
+          PY
+
+      - name: Test the server settings editor
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+
+          # Without server.properties the editor says so instead of writing anything.
+          try:
+              backend.save_server_settings(folder, {})
+              raise AssertionError('expected an error without server.properties')
+          except FileNotFoundError as exc:
+              assert 'server.properties' in str(exc), exc
+          values = backend.read_server_settings(folder)
+          assert values == {'motd': 'A Minecraft Server', 'max-players': '20',
+                            'view-distance': '10', 'difficulty': 'easy',
+                            'gamemode': 'survival', 'server-port': '25565'}, values
+
+          path = os.path.join(folder, 'server.properties')
+          with open(path, 'w') as fh:
+              fh.write('#Minecraft server properties\n'
+                       'motd=Old message\n'
+                       'max-players=20\n'
+                       'level-name=world\n'
+                       'view-distance=10\n'
+                       'difficulty=normal\n'
+                       'gamemode=survival\n'
+                       'server-port=25565\n')
+          values = backend.read_server_settings(folder)
+          assert values == {'motd': 'Old message', 'max-players': '20',
+                            'view-distance': '10', 'difficulty': 'normal',
+                            'gamemode': 'survival', 'server-port': '25565'}, values
+          assert backend.validate_server_settings(values) == [], \
+              backend.validate_server_settings(values)
+
+          # Bad values are said in plain words, one line each, and nothing is written.
+          bad = dict(values, **{'motd': 'ok', 'max-players': '5000', 'view-distance': 'ten',
+                                'difficulty': 'hero', 'gamemode': 'fly',
+                                'server-port': '80'})
+          problems = backend.validate_server_settings(bad)
+          assert len(problems) == 5, problems
+          for field in backend.SERVER_SETTINGS_FIELDS:
+              if field['key'] != 'motd':
+                  assert any(field['label'] in problem for problem in problems), \
+                      (field['label'], problems)
+
+          # Saving rewrites only the changed keys, in place, keeping comments and neighbours.
+          changed = backend.save_server_settings(
+              folder, dict(values, **{'motd': 'New message', 'max-players': '5'}), print)
+          assert changed == ['motd', 'max-players'], changed
+          with open(path) as fh:
+              text = fh.read()
+          assert '#Minecraft server properties' in text, text
+          assert 'level-name=world' in text, text
+          lines = text.splitlines()
+          assert lines.index('motd=New message') < lines.index('level-name=world') \
+              < lines.index('max-players=5'), text
+          assert 'motd=Old message' not in text, text
+          props = backend.server_properties(folder)
+          assert props['motd'] == 'New message' and props['max-players'] == '5', props
+          assert props['view-distance'] == '10' and props['server-port'] == '25565', props
+          assert props['difficulty'] == 'normal' and props['gamemode'] == 'survival', props
+
+          # Saving the same values again changes nothing and says so.
+          changed = backend.save_server_settings(folder, backend.read_server_settings(folder),
+                                                 print)
+          assert changed == [], changed
+
+          # Keys missing from the file are added at the end, and the log records the change.
+          with open(path, 'w') as fh:
+              fh.write('motd=hi\n')
+          changed = backend.save_server_settings(folder, backend.read_server_settings(folder),
+                                                 print)
+          assert sorted(changed) == ['difficulty', 'gamemode', 'max-players',
+                                     'server-port', 'view-distance'], changed
+          with open(path) as fh:
+              assert fh.read().splitlines()[0] == 'motd=hi', path
+          props = backend.server_properties(folder)
+          assert props['motd'] == 'hi' and props['max-players'] == '20', props
+          logged = [entry['detail'] for entry in backend.read_action_log()
+                    if entry['action'] == 'settings']
+          assert any('max-players' in detail for detail in logged), logged
+          print('server settings editor ok')
           PY
 
       - name: Test the Minecraft moderation tools
@@ -1138,6 +1269,98 @@ jobs:
           print('schedule ok')
           "
 
+      - name: Test the scheduled job notifications
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+
+          # Off to begin with, and remembered with the schedule.
+          state = backend.read_schedule()
+          assert state['notify'] is False, state
+          state.update(enabled=True, notify=True, frequency='daily', time='03:00')
+          backend.save_schedule(state)
+          assert backend.read_schedule()['notify'] is True
+
+          # The message says which jobs ran and how each went.
+          results = {
+              'scan': {'when': '20 Dec 2026 03:00', 'ok': True,
+                       'detail': 'No viruses were found.'},
+              'checkup': {'when': '20 Dec 2026 03:00', 'ok': False,
+                          'detail': 'Score 65 / 100. Needs a look: Updates.'},
+          }
+          title, body = backend.schedule_notice(results)
+          assert title, title
+          assert 'Virus scan' in body and 'went well' in body, body
+          assert 'Security checkup' in body and 'needs a look' in body, body
+          assert 'Score 65 / 100' in body, body
+
+          real_which = backend.shutil.which
+          def found(*names):
+              return lambda name: '/usr/bin/' + name if name in names else None
+          calls = []
+          class Done:
+              def __init__(self, argv):
+                  self.args = argv
+                  self.returncode = 0
+                  self.stdout = ''
+                  self.stderr = ''
+          backend.run = lambda argv, elevated=False, timeout=300: (
+              calls.append(list(argv)) or Done(argv))
+
+          # notify-send is used first, signing the message as m73mz.
+          backend.shutil.which = found('notify-send')
+          assert backend.notifier_name() == 'notify-send'
+          assert backend.notifications_available() is True
+          assert backend.notification_args('notify-send', 'Title', 'Body') == [
+              'notify-send', '-a', backend.NOTIFY_APP, 'Title', 'Body'], \
+              backend.notification_args('notify-send', 'Title', 'Body')
+          assert 'org.freedesktop.Notifications' in ' '.join(
+              backend.notification_args('gdbus', 'Title', 'Body'))
+          assert '--notification' in backend.notification_args('zenity', 'Title', 'Body')
+          assert '--passivepopup' in backend.notification_args('kdialog', 'Title', 'Body')
+
+          # The finished scheduled run announces itself once.
+          assert backend.notify_schedule_run(results) is True
+          assert len(calls) == 1 and calls[0][0] == 'notify-send', calls
+          assert 'Virus scan' in calls[0][-1], calls
+
+          # With the option off nothing is shown.
+          state = backend.read_schedule()
+          state['notify'] = False
+          backend.save_schedule(state)
+          calls.clear()
+          assert backend.notify_schedule_run(results) is False
+          assert calls == [], calls
+
+          # Without notify-send the desktop notifier is tried next.
+          state['notify'] = True
+          backend.save_schedule(state)
+          backend.shutil.which = found('zenity')
+          assert backend.notifier_name() == 'zenity'
+          calls.clear()
+          assert backend.notify_schedule_run(results) is True
+          assert calls and calls[0][0] == 'zenity', calls
+
+          # With nothing to show messages, it says so instead of crashing.
+          backend.shutil.which = found()
+          assert backend.notifications_available() is False
+          assert 'libnotify-bin' in backend.describe_notifications()
+          calls.clear()
+          assert backend.notify_schedule_run(results) is False
+          assert calls == [], calls
+
+          # The test message goes the same way.
+          backend.shutil.which = found('notify-send')
+          calls.clear()
+          assert backend.send_test_notification() == 'notify-send'
+          assert len(calls) == 1 and 'test message' in calls[0][-1].lower(), calls
+          backend.shutil.which = real_which
+          print('schedule notifications ok')
+          "
+
       - name: Test starting m73mz with the computer
         run: |
           python3 -c "
@@ -1311,6 +1534,81 @@ jobs:
           assert quiet['today'] == 0 and quiet['week'] == 0, quiet
           assert quiet['busiest'] == '', quiet
           print('website traffic ok')
+          "
+
+      - name: Test the website visits panel
+        run: |
+          python3 -c "
+          import datetime, os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.DATA_DIR = os.path.join(work, 'data')
+          now = datetime.datetime(2026, 5, 20, 10, 0, 0)
+
+          # No log at all: the website has not been started yet.
+          report = backend.website_visit_report(now)
+          assert report['available'] is False, report
+          assert report['today'] == 0 and report['refused'] == 0, report
+          assert report['visits'] == [], report
+
+          # Plain words for allowed and refused answers.
+          assert backend.visit_answer(200) == 'Allowed'
+          assert backend.visit_answer(302) == 'Allowed'
+          assert backend.visit_answer(401) == 'Refused'
+          assert backend.visit_answer(403) == 'Refused'
+          assert backend.visit_answer(404) == 'Refused'
+
+          q = chr(34)
+          def visit(host, when, page, code):
+              return '%s - - [%s] %sGET %s HTTP/1.1%s %s -' % (host, when, q, page, q, code)
+
+          # Today has two visits let in and two refused; yesterday's 404 is not today.
+          log = backend.ensure_access_log()
+          lines = [
+              visit('192.168.1.20', '20/May/2026 09:41:02', '/index.html', 200),
+              visit('192.168.1.21', '20/May/2026 09:42:00', '/secret/page.html', 401),
+              visit('192.168.1.21', '20/May/2026 09:43:00', '/missing', 404),
+              visit('192.168.1.22', '20/May/2026 09:44:00', '/private', 403),
+              visit('192.168.1.23', '20/May/2026 09:45:00', '/about.html', 200),
+              visit('192.168.1.20', '19/May/2026 20:00:00', '/old', 404),
+              'not an access line at all',
+          ]
+          with open(log, 'w') as fh:
+              fh.write('\n'.join(lines) + '\n')
+
+          report = backend.website_visit_report(now)
+          assert report['available'] is True, report
+          assert report['today'] == 5, report
+          assert report['refused'] == 3, report
+          assert len(report['visits']) == 6, report['visits']
+          newest = report['visits'][0]
+          assert newest['address'] == '192.168.1.23', newest
+          assert newest['page'] == '/about.html', newest
+          assert newest['answer'] == 'Allowed', newest
+          assert newest['time'], newest
+          answers = [item['answer'] for item in report['visits']]
+          assert answers.count('Refused') == 4, answers
+          assert answers.count('Allowed') == 2, answers
+
+          # Only the last 20 visits are listed, newest first.
+          many = [visit('10.0.0.%d' % index, '20/May/2026 09:%02d:00' % index,
+                        '/page-%d.html' % index, 200) for index in range(25)]
+          with open(log, 'w') as fh:
+              fh.write('\n'.join(many) + '\n')
+          report = backend.website_visit_report(now)
+          assert len(report['visits']) == 20, len(report['visits'])
+          assert report['visits'][0]['address'] == '10.0.0.24', report['visits'][0]
+          assert report['visits'][-1]['address'] == '10.0.0.5', report['visits'][-1]
+          assert report['today'] == 25, report
+
+          # An empty log is said plainly: nothing to list, nothing counted.
+          with open(log, 'w'):
+              pass
+          report = backend.website_visit_report(now)
+          assert report['available'] is True, report
+          assert report['today'] == 0 and report['refused'] == 0, report
+          assert report['visits'] == [], report
+          print('website visits ok')
           "
 
       - name: Test the SSH key-only panel
@@ -1494,6 +1792,122 @@ jobs:
           assert many['visits'][0]['page'] == '/p24', many['visits'][0]
           assert many['today'] == [{'address': '10.0.0.1', 'count': 25}], many['today']
           print('recent visitors ok')
+          "
+
+      - name: Test the quarantine page
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.QUARANTINE_DIR = os.path.join(work, 'quarantine')
+
+          # Nothing moved yet: there is no folder yet and that is not an error.
+          assert backend.list_quarantined() == []
+
+          os.makedirs(backend.QUARANTINE_DIR)
+          moved_file = os.path.join(backend.QUARANTINE_DIR, 'eicar.com')
+          open(moved_file, 'wb').write(b'x' * 204)
+          origin = os.path.join(work, 'downloads', 'eicar.com')
+          backend.remember_quarantined([origin], print)
+          open(os.path.join(backend.QUARANTINE_DIR, 'unknown.bin'), 'wb').write(b'z' * 10)
+
+          items = {item['name']: item for item in backend.list_quarantined()}
+          assert set(items) == {'eicar.com', 'unknown.bin'}, items
+          eicar = items['eicar.com']
+          assert eicar['size'] == 204 and eicar['size_text'] == '204 B', eicar
+          assert eicar['from'] == os.path.abspath(origin), eicar
+          assert eicar['moved'], eicar
+          unknown = items['unknown.bin']
+          assert unknown['from'] == '' and unknown['size'] == 10, unknown
+          assert unknown['moved'], unknown
+
+          # Only a clamscan '... FOUND' line names an infected file.
+          assert backend.parse_infected_line(
+              '/home/me/eicar.com: Eicar-Test-Signature FOUND') == '/home/me/eicar.com'
+          assert backend.parse_infected_line('/home/me/notes.txt: OK') == ''
+          assert backend.parse_infected_line('----------- SCAN SUMMARY -----------') == ''
+
+          # Restoring refuses when a file is already at the place it came from.
+          os.makedirs(os.path.dirname(origin))
+          open(origin, 'w').write('already here')
+          try:
+              backend.restore_quarantined('eicar.com')
+              raise AssertionError('expected FileExistsError')
+          except FileExistsError as exc:
+              assert 'already a file' in str(exc), exc
+          assert os.path.isfile(moved_file), 'the file has to stay in quarantine'
+
+          # Without a note of where it came from, a file stays in quarantine.
+          try:
+              backend.restore_quarantined('unknown.bin')
+              raise AssertionError('expected RuntimeError')
+          except RuntimeError as exc:
+              assert 'did not write down where' in str(exc), exc
+
+          # With the place free, the file goes back where it came from.
+          os.remove(origin)
+          back_at = backend.restore_quarantined('eicar.com', print)
+          assert back_at == origin, back_at
+          assert open(back_at, 'rb').read() == b'x' * 204
+          assert not os.path.exists(moved_file)
+          assert [item['name'] for item in backend.list_quarantined()] == ['unknown.bin']
+          assert 'eicar.com' not in backend.read_quarantine_record()
+
+          # Deleting removes it from the folder and the record for good.
+          assert backend.delete_quarantined('unknown.bin') == 'unknown.bin'
+          assert backend.list_quarantined() == []
+          try:
+              backend.delete_quarantined('unknown.bin')
+              raise AssertionError('expected FileNotFoundError')
+          except FileNotFoundError:
+              pass
+
+          # A damaged record file does not stop the list.
+          open(backend.quarantine_record_file(), 'w').write('not json at all')
+          open(os.path.join(backend.QUARANTINE_DIR, 'later.bin'), 'wb').write(b'q')
+          assert [item['from'] for item in backend.list_quarantined()] == ['']
+          print('quarantine page ok')
+          "
+
+      - name: Test the firewall rule list
+        run: |
+          python3 -c "
+          import backend
+          text = ('Status: active\nLogging: on (low)\n'
+                  'Default: deny (incoming), allow (outgoing), disabled (routed)\n'
+                  'New profiles: skip\n\n'
+                  'To                         Action      From\n'
+                  '--                         ------      ----\n'
+                  '22/tcp                     ALLOW IN    Anywhere\n'
+                  '@@numbered@@\n'
+                  'Status: active\n\n'
+                  '     To                         Action      From\n'
+                  '     --                         ------      ----\n'
+                  '[ 1] 22/tcp                     ALLOW IN    Anywhere\n'
+                  '[ 2] 22/tcp (v6)                ALLOW IN    Anywhere (v6)\n'
+                  '[ 3] 8000/tcp                   ALLOW IN    203.0.113.9\n'
+                  '[ 4] 25575/tcp                  DENY IN     Anywhere\n'
+                  '[ 5] 80,443/tcp                 LIMIT IN    Anywhere\n'
+                  '[ 6] 22/tcp                     ALLOW OUT   Anywhere\n')
+          status = backend.parse_firewall_status(text)
+          assert status['default'] == 'deny (incoming), allow (outgoing), disabled (routed)', status
+          rules = status['rules']
+          assert [r['number'] for r in rules] == [1, 3, 4, 5, 6], rules
+          first = rules[0]
+          assert first['action'] == 'Allows in', first
+          assert (first['port'], first['protocol']) == ('22', 'tcp'), first
+          assert first['from'] == 'Anywhere', first
+          assert rules[1]['port'] == '8000' and rules[1]['from'] == '203.0.113.9', rules[1]
+          assert rules[2]['action'] == 'Blocks in', rules[2]
+          assert rules[3]['action'] == 'Allows slowly in', rules[3]
+          assert rules[3]['port'] == '80,443', rules[3]
+          assert rules[4]['action'] == 'Allows out', rules[4]
+          assert backend.parse_rule_target('Apache') == ('Apache', 'any')
+          off = backend.parse_firewall_status('Status: inactive\n@@numbered@@\nStatus: inactive\n')
+          assert off == {'default': '', 'rules': []}, off
+          print('firewall rule list ok')
           "
 
       - name: Build package

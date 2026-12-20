@@ -74,6 +74,30 @@ def padlock_image(background, colour):
     return image
 
 
+TEST_TUBE = (
+    "..#####..",
+    "..#####..",
+    "..#...#..",
+    "..#...#..",
+    "..#...#..",
+    "..#...#..",
+    "..#...#..",
+    "..#...#..",
+    "..#####..",
+    "...###...",
+    "....#....",
+)
+
+
+def test_tube_image(background, colour):
+    """A small test tube drawn pixel by pixel for the Quarantine row in the sidebar."""
+    image = tk.PhotoImage(width=len(TEST_TUBE[0]), height=len(TEST_TUBE))
+    for row, cells in enumerate(TEST_TUBE):
+        line = "{" + " ".join(colour if cell == "#" else background for cell in cells) + "}"
+        image.put(line, (0, row))
+    return image
+
+
 def make_styles(root):
     style = ttk.Style(root)
     try:
@@ -511,6 +535,90 @@ class RecentVisitorsPanel(ttk.Frame):
                           "Press Refresh to read the log again.")
 
 
+class WebsiteVisitsPanel(ttk.Frame):
+    """Who visited the website today, who was refused, and the last visits asked for."""
+
+    def __init__(self, master):
+        super().__init__(master, style="Card.TFrame", padding=(18, 12))
+        self._job = None
+        self.columnconfigure(0, weight=1)
+        ttk.Label(self, text="Website visits", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.badge = tk.Label(self, text="", font=FONT_TINY, padx=10, pady=4)
+        self.badge.grid(row=0, column=1, sticky="e")
+        self.refresh_btn = ttk.Button(self, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+
+        counts = ttk.Frame(self, style="CardInner.TFrame")
+        counts.grid(row=1, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        self.today_var = tk.StringVar(value="Visits today: —")
+        self.refused_var = tk.StringVar(value="Refused today: —")
+        for column, var in enumerate((self.today_var, self.refused_var)):
+            ttk.Label(counts, textvariable=var, style="RowTitle.TLabel").grid(
+                row=0, column=column, sticky="w", padx=(0, 28))
+
+        self.visits = ttk.Treeview(self, columns=("time", "address", "page", "answer"),
+                                    show="headings", height=6, selectmode="none")
+        for column, heading, width in (("time", "When", 140), ("address", "Device", 150),
+                                        ("page", "Page", 250),
+                                        ("answer", "Allowed or refused", 130)):
+            self.visits.heading(column, text=heading)
+            self.visits.column(column, width=width, anchor="w")
+        self.visits.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+
+        self.note_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.note_var, style="CardMuted.TLabel", wraplength=780,
+                  justify="left").grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self._set_badge("Not read yet", "info")
+
+    def _set_badge(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.badge.configure(text=text, bg=bg, fg=fg)
+
+    def refresh(self):
+        """Read the access log again, on a worker thread so the window never waits."""
+        if self._job is not None:
+            return
+        self._set_badge("Reading…", "info")
+        job = Job(self, QuietLog(), [self.refresh_btn], lambda emit: be.website_visit_report(),
+                  on_finish=self._show, on_error=self._failed)
+        self._job = job
+        job.start()
+
+    def _show(self, report):
+        self._job = None
+        self.visits.delete(*self.visits.get_children())
+        for visit in report["visits"]:
+            self.visits.insert("", "end", values=(
+                visit["time"], visit["address"], visit["page"], visit["answer"]))
+        if not report["available"]:
+            self.today_var.set("Visits today: —")
+            self.refused_var.set("Refused today: —")
+            self.note_var.set("No visits yet: the website has not been started yet, so there "
+                              "is no access log.")
+            self._set_badge("Not started", "info")
+            return
+        self.today_var.set(f"Visits today: {report['today']}")
+        self.refused_var.set(f"Refused today: {report['refused']}")
+        if not report["visits"]:
+            self.note_var.set("The access log is empty: nobody has opened your website yet.")
+            self._set_badge("Log is empty", "info")
+            return
+        self.note_var.set("Last 20 visits, newest first. “Refused” means 401, 403 or 404, such "
+                          "as a wrong password or a page that does not exist.")
+        if report["refused"]:
+            self._set_badge("Refused visits", "warn")
+        else:
+            self._set_badge("Visits allowed", "ok")
+
+    def _failed(self, exc):
+        self._job = None
+        self.today_var.set("Visits today: —")
+        self.refused_var.set("Refused today: —")
+        self.note_var.set(f"The website visits could not be read: {exc}")
+        self._set_badge("Could not read", "bad")
+
+
 class HomePage(ttk.Frame):
     """Friendly dashboard: how protected this computer is, and a button for every job."""
 
@@ -627,16 +735,19 @@ class HomePage(ttk.Frame):
         card.grid(row=row, column=col, sticky="nsew",
                   padx=(0, 12) if col < 2 else (0, 0), pady=(0, 12))
         card.columnconfigure(0, weight=1)
-        ttk.Label(card, text=title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        title_label = ttk.Label(card, text=title, style="CardTitle.TLabel")
+        title_label.grid(row=0, column=0, sticky="w")
         badge = tk.Label(card, text="", font=FONT_TINY, padx=10, pady=4)
         badge.grid(row=0, column=1, sticky="e")
-        ttk.Label(card, text=description, style="CardMuted.TLabel", wraplength=210,
-                  justify="left").grid(row=1, column=0, columnspan=2, sticky="nw",
-                                       pady=(10, 14))
+        description_label = ttk.Label(card, text=description, style="CardMuted.TLabel",
+                                      wraplength=210, justify="left")
+        description_label.grid(row=1, column=0, columnspan=2, sticky="nw", pady=(10, 14))
         card.rowconfigure(2, weight=1)
         ttk.Button(card, text=button_text, style="Big.TButton",
                    command=lambda k=page_key: self.app.show_page(k)).grid(
             row=2, column=0, columnspan=2, sticky="w")
+        for widget in (card, title_label, badge, description_label):
+            widget.bind("<Button-1>", lambda _event, k=page_key: self.app.show_page(k))
         return badge
 
     def _set_badge(self, badge, text, kind):
@@ -933,8 +1044,109 @@ class FirewallPage(BasePage):
         self.delete_btn = ttk.Button(btns, text="Remove rule", command=self.delete_rule)
         self.delete_btn.grid(row=0, column=1, padx=(8, 0))
 
+        rules_card = ttk.Frame(self.body, style="Card.TFrame", padding=(16, 12))
+        rules_card.grid(row=3, column=0, sticky="ew", pady=(16, 0))
+        rules_card.columnconfigure(0, weight=1)
+        ttk.Label(rules_card, text="Rules your firewall has", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        rule_buttons = ttk.Frame(rules_card, style="CardInner.TFrame")
+        rule_buttons.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.rules_btn = ttk.Button(rule_buttons, text="Look at the rules",
+                                     command=self.read_rules)
+        self.rules_btn.grid(row=0, column=0)
+        self.remove_rule_btn = ttk.Button(rule_buttons, text="Remove selected",
+                                           command=self.remove_rule, state="disabled")
+        self.remove_rule_btn.grid(row=0, column=1, padx=(8, 0))
+
+        self.rules_var = tk.StringVar(
+            value="Press “Look at the rules” to see them. Your password will be asked for.")
+        ttk.Label(rules_card, textvariable=self.rules_var, style="CardMuted.TLabel",
+                  wraplength=760, justify="left").grid(row=2, column=0, sticky="w", pady=(8, 0))
+
+        self.rules = ttk.Treeview(rules_card, columns=("action", "port", "protocol", "from",
+                                                        "removable"),
+                                    show="headings", height=4, selectmode="browse")
+        for column, heading, width in (("action", "What it does", 170),
+                                        ("port", "Port", 100),
+                                        ("protocol", "Protocol", 90),
+                                        ("from", "Where it applies", 210),
+                                        ("removable", "Remove here", 140)):
+            self.rules.heading(column, text=heading)
+            self.rules.column(column, width=width, anchor="w")
+        self.rules.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.rules.bind("<<TreeviewSelect>>", lambda _event: self._update_rule_buttons())
+        self._rules = {}
+
     def _action_buttons(self):
         return [self.on_btn, self.off_btn, self.apply_btn, self.add_btn, self.delete_btn]
+
+    def _rule_buttons(self):
+        return [self.rules_btn, self.remove_rule_btn]
+
+    def _selected_rule(self):
+        selection = self.rules.selection()
+        if not selection:
+            return None
+        return self._rules.get(selection[0])
+
+    def _update_rule_buttons(self):
+        rule = self._selected_rule()
+        self.remove_rule_btn.state(
+            ["!disabled"] if rule and rule.get("number") else ["disabled"])
+
+    def read_rules(self):
+        self.run_job(be.firewall_rules, self._rule_buttons(),
+                     "Reading the firewall rules… Please enter your password if asked.",
+                     on_finish=self._show_rules)
+
+    def _show_rules(self, status, message=None):
+        for item in self.rules.get_children():
+            self.rules.delete(item)
+        self._rules = {}
+        default = status.get("default") or ""
+        rules = status.get("rules") or []
+        if default:
+            iid = self.rules.insert("", "end", values=(
+                "Default policy", "—", "—", default, "No — ufw keeps it"))
+            self._rules[iid] = {"number": None}
+        for rule in rules:
+            iid = self.rules.insert("", "end", values=(
+                rule["action"], rule["port"], rule["protocol"], rule["from"], "Yes"))
+            self._rules[iid] = rule
+        if not default and not rules:
+            self.rules_var.set("The firewall is off, so ufw is not showing any rules. "
+                               "Turn it on to see them.")
+            self.set_status(message or "The firewall is off, so there are no rules to show.", "warn")
+        else:
+            word = "rule" if len(rules) == 1 else "rules"
+            self.rules_var.set(f"Showing {len(rules)} {word} of ufw. Rules ufw keeps by itself "
+                               "are marked as not removable here.")
+            if message:
+                self.set_status(message, "ok")
+            elif rules:
+                self.set_status(f"These are the {len(rules)} {word} your firewall has.", "ok")
+            else:
+                self.set_status("Your firewall has no rules of its own yet.", "info")
+        self._update_rule_buttons()
+
+    def remove_rule(self):
+        rule = self._selected_rule()
+        if not rule or not rule.get("number"):
+            return
+        shown = "{} {}/{}\nfrom {}".format(rule["action"], rule["port"], rule["protocol"],
+                                           rule["from"])
+        if not messagebox.askyesno(
+                "Remove this rule?",
+                f"This rule will be removed from the firewall:\n\n{shown}\n\nRemove it?"):
+            return
+        number = rule["number"]
+        self.run_job(lambda emit: be.firewall_remove_rule(number, emit),
+                     self._rule_buttons(),
+                     "Removing the rule… Please enter your password if asked.",
+                     on_finish=self._after_remove)
+
+    def _after_remove(self, status):
+        self._show_rules(status, message="The rule was removed. The list above is the new one.")
 
     def refresh(self):
         state = be.firewall_enabled()
@@ -1917,8 +2129,15 @@ class SchedulePage(BasePage):
                          "happen, choose how often and at what time.")
         self._running = False
         self._state = be.read_schedule()
+        self.rowconfigure(5, weight=0)
+        self.rowconfigure(2, weight=1)
+        self.body.rowconfigure(0, weight=1)
+        self.scroll = ScrollArea(self.body)
+        self.scroll.grid(row=0, column=0, sticky="nsew")
+        page = self.scroll.inner
+        page.columnconfigure(0, weight=1)
 
-        when = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        when = ttk.Frame(page, style="Card.TFrame", padding=(18, 16))
         when.grid(row=0, column=0, sticky="ew")
         when.columnconfigure(2, weight=1)
         ttk.Label(when, text="When it runs", style="CardTitle.TLabel").grid(
@@ -1954,7 +2173,7 @@ class SchedulePage(BasePage):
                                    command=self.save)
         self.save_btn.grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 0))
 
-        jobs = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        jobs = ttk.Frame(page, style="Card.TFrame", padding=(18, 16))
         jobs.grid(row=1, column=0, sticky="ew", pady=(14, 0))
         jobs.columnconfigure(1, weight=1)
         ttk.Label(jobs, text="What it does", style="CardTitle.TLabel").grid(
@@ -1971,7 +2190,7 @@ class SchedulePage(BasePage):
             self.job_labels[job].grid(row=index, column=1, sticky="w", padx=(24, 0),
                                       pady=(10, 0))
 
-        background = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        background = ttk.Frame(page, style="Card.TFrame", padding=(18, 16))
         background.grid(row=2, column=0, sticky="ew", pady=(14, 0))
         background.columnconfigure(0, weight=1)
         ttk.Label(background, text="When this window is closed", style="CardTitle.TLabel").grid(
@@ -1982,6 +2201,25 @@ class SchedulePage(BasePage):
         self.timer_btn = ttk.Button(background, text="", command=self.toggle_timer)
         self.timer_btn.grid(row=2, column=0, sticky="w", pady=(12, 0))
 
+        notice = ttk.Frame(page, style="Card.TFrame", padding=(18, 16))
+        notice.grid(row=3, column=0, sticky="ew", pady=(14, 0))
+        notice.columnconfigure(0, weight=1)
+        ttk.Label(notice, text="When a job finishes", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.notify_var = tk.BooleanVar(value=self._state["notify"])
+        ttk.Checkbutton(notice,
+                        text="Send a desktop message saying what ran and how it went",
+                        variable=self.notify_var, style="Card.TCheckbutton").grid(
+            row=1, column=0, sticky="w", pady=(10, 0))
+        self.notify_text_var = tk.StringVar(value="")
+        ttk.Label(notice, textvariable=self.notify_text_var, style="CardMuted.TLabel",
+                  wraplength=760, justify="left").grid(row=2, column=0, sticky="w",
+                                                       pady=(8, 0))
+        self.test_notify_btn = ttk.Button(notice, text="Test notification",
+                                           command=self.test_notification)
+        self.test_notify_btn.grid(row=3, column=0, sticky="w", pady=(12, 0))
+
+        self.scroll.bind_wheel()
         self._refresh()
 
     # ---------------------------------------------------------------- showing
@@ -2006,6 +2244,10 @@ class SchedulePage(BasePage):
         self._frequency_changed()
         self._update_job_rows()
         self._update_timer_line()
+        self.notify_var.set(self._state["notify"])
+        self.notify_text_var.set(be.describe_notifications())
+        self.test_notify_btn.state(["!disabled"] if be.notifications_available()
+                                  else ["disabled"])
         kind = "ok" if self._state["enabled"] else "info"
         self.set_status(be.describe_next_run(self._state), kind)
 
@@ -2051,6 +2293,7 @@ class SchedulePage(BasePage):
             state["weekday"] = 0
         state["time"] = time_text
         state["jobs"] = {job: var.get() for job, var in self.job_vars.items()}
+        state["notify"] = self.notify_var.get()
         site, server = self._folders()
         state["site_folder"] = os.path.abspath(os.path.expanduser(site))
         state["server_folder"] = os.path.abspath(os.path.expanduser(server))
@@ -2127,6 +2370,16 @@ class SchedulePage(BasePage):
         self._update_timer_line()
         self.set_status(f"{message} {be.describe_next_run(self._state)}", "ok")
 
+    def test_notification(self):
+        """Show one test message so the user can see that desktop messages work."""
+        try:
+            name = be.send_test_notification()
+        except Exception as exc:
+            self.set_status(f"The test message could not be shown: {exc}", "bad")
+            return
+        self.set_status(f"A test message was sent through {name}. Messages about scheduled "
+                        "jobs will look like that.", "ok")
+
     # ------------------------------------------------------------- the clock
 
     def tick(self):
@@ -2152,6 +2405,10 @@ class SchedulePage(BasePage):
         self._refresh()
         if not results:
             return
+        try:
+            be.notify_schedule_run(results, self.log.append)
+        except Exception as exc:  # a message that cannot be shown must not undo the run
+            self.log.append(f"The desktop message could not be shown: {exc}")
         failed = [job for job, entry in results.items() if not entry.get("ok")]
         if failed:
             names = ", ".join(be.SCHEDULE_JOB_NAMES[job].lower() for job in
@@ -2305,7 +2562,7 @@ class WebsitePage(BasePage):
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
         ttk.Label(row1, text="Folder with my web pages:").grid(row=0, column=0)
-        self.folder_var = tk.StringVar(value=be.default_site_folder())
+        self.folder_var = self.app.site_folder
         self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
         self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
@@ -2425,6 +2682,8 @@ class WebsitePage(BasePage):
         self.traffic.grid(row=9, column=0, sticky="ew", pady=(16, 0))
         self.visitors = RecentVisitorsPanel(self.body)
         self.visitors.grid(row=10, column=0, sticky="ew", pady=(16, 0))
+        self.site_visits = WebsiteVisitsPanel(self.body)
+        self.site_visits.grid(row=11, column=0, sticky="ew", pady=(16, 0))
 
         self._refresh_lock_summary()
         self._show_stopped_status()
@@ -2437,6 +2696,7 @@ class WebsitePage(BasePage):
         self.storage.refresh()
         self.traffic.refresh()
         self.visitors.refresh()
+        self.site_visits.refresh()
 
     def _open_backups(self):
         self.app.show_page("backups")
@@ -2697,7 +2957,7 @@ class MinecraftPage(BasePage):
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
         ttk.Label(row1, text="Server folder:").grid(row=0, column=0)
-        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_var = self.app.server_folder
         self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
         self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
@@ -2781,6 +3041,10 @@ class MinecraftPage(BasePage):
         self.refresh_installed()
 
     def on_show(self):
+        if not self._version():
+            found = be.detect_minecraft_version(self._server_folder())
+            if found:
+                self.version_var.set(found)
         self.refresh_installed()
 
     def _job_buttons(self):
@@ -3004,7 +3268,7 @@ class PlayersPage(BasePage):
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
         ttk.Label(row1, text="Server folder:").grid(row=0, column=0)
-        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_var = self.app.server_folder
         self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
         self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
@@ -3191,7 +3455,7 @@ class MinecraftServerPage(BasePage):
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
         ttk.Label(row1, text="Server folder:").grid(row=0, column=0)
-        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_var = self.app.server_folder
         self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
         self.browse_btn = ttk.Button(row1, text="Choose…", command=self.browse)
@@ -3326,8 +3590,42 @@ class MinecraftServerPage(BasePage):
                   style="CardMuted.TLabel", wraplength=760, justify="left").grid(
             row=3, column=0, sticky="w", pady=(10, 0))
 
+        settings_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        settings_card.grid(row=12, column=0, sticky="ew", pady=(14, 0))
+        settings_card.columnconfigure(1, weight=1)
+        ttk.Label(settings_card, text="Server settings",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(settings_card, text="(read from server.properties)",
+                  style="CardMuted.TLabel").grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.settings_vars = {}
+        for settings_row, field in enumerate(be.SERVER_SETTINGS_FIELDS, start=1):
+            ttk.Label(settings_card, text=field["label"],
+                      style="Card.TLabel").grid(row=settings_row, column=0, sticky="w",
+                                                pady=(10, 0), padx=(0, 12))
+            var = tk.StringVar(value=str(field["default"]))
+            self.settings_vars[field["key"]] = var
+            if field["kind"] == "choice":
+                ttk.Combobox(settings_card, textvariable=var, width=14,
+                             values=list(field["choices"]), state="readonly").grid(
+                    row=settings_row, column=1, sticky="w", pady=(10, 0))
+            else:
+                wide = field["kind"] == "text"
+                ttk.Entry(settings_card, textvariable=var,
+                          width=46 if wide else 8).grid(
+                    row=settings_row, column=1, sticky="we" if wide else "w", pady=(10, 0))
+        ttk.Button(settings_card, text="Save settings", style="Big.TButton",
+                   command=self.save_settings).grid(
+            row=len(be.SERVER_SETTINGS_FIELDS) + 1, column=0, columnspan=2, sticky="w",
+            pady=(14, 0))
+        ttk.Label(settings_card,
+                  text="The server has to be restarted for the changes to apply.",
+                  style="CardMuted.TLabel", wraplength=760, justify="left").grid(
+            row=len(be.SERVER_SETTINGS_FIELDS) + 2, column=0, columnspan=2, sticky="w",
+            pady=(10, 0))
+
         self.set_status("Press “Install the server” to download Paper and Java.", "info")
         self.refresh_service()
+        self.folder_var.trace_add("write", self._settings_folder_changed)
         self.after(150, self._drain)
 
     def _server_folder(self):
@@ -3339,6 +3637,7 @@ class MinecraftServerPage(BasePage):
     def on_show(self):
         self.storage.refresh()
         self.refresh_service()
+        self.refresh_settings()
         if not self._versions_loaded:
             self._versions_loaded = True
             threading.Thread(target=self._load_versions, daemon=True).start()
@@ -3564,6 +3863,42 @@ class MinecraftServerPage(BasePage):
         self._set_running(self._server_running())
         self.set_status("The server is safer now. Restart the server for the new settings to "
                         "apply.", "ok")
+
+    # ------------------------------------------------------ server settings
+
+    def refresh_settings(self):
+        """Read the editable settings from server.properties into the card."""
+        values = be.read_server_settings(self._server_folder())
+        for field in be.SERVER_SETTINGS_FIELDS:
+            self.settings_vars[field["key"]].set(str(values.get(field["key"],
+                                                             field["default"])))
+
+    def _settings_folder_changed(self, *_args):
+        self.refresh_settings()
+
+    def save_settings(self):
+        values = {field["key"]: self.settings_vars[field["key"]].get()
+                  for field in be.SERVER_SETTINGS_FIELDS}
+        problems = be.validate_server_settings(values)
+        if problems:
+            self.set_status("The settings were not saved: " + " ".join(problems), "warn")
+            return
+        folder = self._server_folder()
+        self.run_job(lambda emit: be.save_server_settings(folder, values, emit),
+                     [],
+                     "Saving the server settings… Please wait.",
+                     on_finish=self._settings_saved, on_error=self._settings_failed)
+
+    def _settings_saved(self, changed):
+        if changed:
+            self.set_status("The server settings are saved. Restart the server for the "
+                            "changes to apply.", "ok")
+        else:
+            self.set_status("Nothing to change — the server settings are already saved like "
+                            "this.", "ok")
+
+    def _settings_failed(self, exc):
+        self.set_status(f"The server settings could not be saved: {exc}", "bad")
 
     # ----------------------------------------------------- background service
 
@@ -3817,7 +4152,7 @@ class ModerationPage(BasePage):
         row0 = ttk.Frame(self.body)
         row0.grid(row=0, column=0, sticky="ew")
         ttk.Label(row0, text="Server folder:").grid(row=0, column=0)
-        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_var = self.app.server_folder
         self.folder_entry = ttk.Entry(row0, textvariable=self.folder_var)
         self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
         self.browse_btn = ttk.Button(row0, text="Choose…", command=self.browse)
@@ -4093,19 +4428,167 @@ class ModerationPage(BasePage):
                   lambda _reply: "Your message was shown to everyone playing.")
 
 
+class QuarantinePage(BasePage):
+    """The files the virus scan moved to the quarantine folder, with restore and delete."""
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Quarantine",
+                         "Files here were moved because the virus scan found them harmful. "
+                         "You can put one back where it came from, or delete it for good.")
+        self._rows = []
+        self._busy = False
+
+        card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 12))
+        card.grid(row=0, column=0, sticky="ew")
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text=f"Quarantine folder: {be.QUARANTINE_DIR}",
+                  style="CardMuted.TLabel", wraplength=780, justify="left").grid(
+            row=0, column=0, sticky="w", pady=(0, 8))
+        self.files = ttk.Treeview(card, columns=("file", "moved", "size"), show="headings",
+                                   height=7, selectmode="browse")
+        for column, heading, width in (("file", "File", 380), ("moved", "Moved on", 190),
+                                       ("size", "Size", 110)):
+            self.files.heading(column, text=heading)
+            self.files.column(column, width=width)
+        self.files.grid(row=1, column=0, sticky="nsew")
+        self.files.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
+
+        self.empty_var = tk.StringVar(value="")
+        ttk.Label(self.body, textvariable=self.empty_var, style="Muted.TLabel",
+                  wraplength=780, justify="left").grid(row=1, column=0, sticky="w",
+                                                        pady=(8, 0))
+
+        row2 = ttk.Frame(self.body)
+        row2.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.restore_btn = ttk.Button(row2, text="Restore selected", style="Big.TButton",
+                                       command=self.restore_selected, state="disabled")
+        self.restore_btn.grid(row=0, column=0)
+        self.delete_btn = ttk.Button(row2, text="Delete selected",
+                                      command=self.delete_selected, state="disabled")
+        self.delete_btn.grid(row=0, column=1, padx=(8, 0))
+        self.refresh_btn = ttk.Button(row2, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=2, padx=(8, 0))
+
+        self.refresh()
+
+    def on_show(self):
+        self.refresh()
+
+    def refresh(self):
+        self.files.delete(*self.files.get_children())
+        self._rows = []
+        try:
+            self._rows = be.list_quarantined()
+        except PermissionError as exc:
+            self.empty_var.set(str(exc))
+            self.set_status("The quarantine folder could not be read yet.", "warn")
+            self._update_buttons()
+            return
+        except OSError as exc:
+            self.empty_var.set(f"The quarantine folder could not be read: {exc}")
+            self.set_status("The quarantine folder could not be read.", "bad")
+            self._update_buttons()
+            return
+        for item in self._rows:
+            self.files.insert("", "end", values=(item["name"], item["moved"],
+                                                   item["size_text"]))
+        if not self._rows:
+            self.empty_var.set("There are no files in quarantine right now.")
+            self.set_status("No files are in quarantine.", "ok")
+        elif len(self._rows) == 1:
+            self.empty_var.set("")
+            self.set_status("1 file is in quarantine.", "info")
+        else:
+            self.empty_var.set("")
+            self.set_status(f"{len(self._rows)} files are in quarantine.", "info")
+        self._update_buttons()
+
+    def _selected(self):
+        selection = self.files.selection()
+        if not selection:
+            return None
+        index = self.files.index(selection[0])
+        if index >= len(self._rows):
+            return None
+        return self._rows[index]
+
+    def _update_buttons(self):
+        ready = self._selected() is not None and not self._busy
+        self.restore_btn.state(["!disabled"] if ready else ["disabled"])
+        self.delete_btn.state(["!disabled"] if ready else ["disabled"])
+
+    def _run(self, work, busy_text, done, failed):
+        if self._busy:
+            return
+        self._busy = True
+        self.run_job(work, [self.restore_btn, self.delete_btn, self.refresh_btn], busy_text,
+                     on_finish=lambda result: self._finished(result, done),
+                     on_error=lambda exc: self._failed(exc, failed))
+
+    def _finished(self, result, done):
+        self._busy = False
+        self.refresh()
+        done(result)
+
+    def _failed(self, exc, failed):
+        self._busy = False
+        self.refresh()
+        failed(exc)
+
+    def restore_selected(self):
+        item = self._selected()
+        if item is None:
+            return
+        origin = item["from"] or "the folder the scan wrote down"
+        if not messagebox.askyesno(
+                "Put this file back?",
+                f"Put {item['name']} back where it came from?\n\n{origin}"):
+            return
+        self._run(lambda emit: be.restore_quarantined(item["name"], emit),
+                  f"Putting {item['name']} back…",
+                  lambda origin: self.set_status(
+                      f"{item['name']} was put back at {origin}.", "ok"),
+                  lambda exc: self.set_status(
+                      f"{item['name']} was not put back: {exc}", "bad"))
+
+    def delete_selected(self):
+        item = self._selected()
+        if item is None:
+            return
+        if not messagebox.askyesno(
+                "Delete this file for good?",
+                f"Delete {item['name']} for good?\n\n"
+                "It is removed from the quarantine folder and cannot be put back after that."):
+            return
+        self._run(lambda emit: be.delete_quarantined(item["name"], emit),
+                  f"Deleting {item['name']}…",
+                  lambda _name: self.set_status(
+                      f"{item['name']} was deleted for good.", "ok"),
+                  lambda exc: self.set_status(
+                      f"{item['name']} was not deleted: {exc}", "bad"))
+
+
 class NavItem(tk.Frame):
     """One row of the sidebar: a marker bar and a label that answers the mouse."""
 
-    def __init__(self, master, text, command):
+    def __init__(self, master, text, command, images=None):
         super().__init__(master, bg=SIDEBAR_BG, cursor="hand2")
         self.command = command
         self.active = False
+        self.images = images or {}
         self.mark = tk.Frame(self, bg=SIDEBAR_BG, width=4)
         self.mark.pack(side="left", fill="y")
+        self.icon = None
+        if self.images.get("idle") is not None:
+            self.icon = tk.Label(self, image=self.images["idle"], bg=SIDEBAR_BG, bd=0)
+            self.icon.pack(side="left", padx=(16, 0))
         self.label = tk.Label(self, text=text, font=FONT, bg=SIDEBAR_BG, fg=SIDEBAR_TEXT,
-                              anchor="w", padx=16, pady=9)
+                              anchor="w", padx=16 if self.icon is None else 8, pady=8)
         self.label.pack(side="left", fill="x", expand=True)
-        for widget in (self, self.mark, self.label):
+        widgets = [self, self.mark, self.label]
+        if self.icon is not None:
+            widgets.append(self.icon)
+        for widget in widgets:
             widget.bind("<Button-1>", self._clicked)
             widget.bind("<Enter>", self._entered)
             widget.bind("<Leave>", self._left)
@@ -4132,9 +4615,14 @@ class NavItem(tk.Frame):
             self._paint(SIDEBAR_ACTIVE, "#ffffff")
             self.mark.configure(bg=SIDEBAR_MARK)
             self.label.configure(font=FONT_BOLD)
+            if self.icon is not None:
+                self.icon.configure(bg=SIDEBAR_ACTIVE,
+                                     image=self.images.get("active") or self.images["idle"])
         else:
             self._paint(SIDEBAR_BG, SIDEBAR_TEXT)
             self.label.configure(font=FONT)
+            if self.icon is not None:
+                self.icon.configure(bg=SIDEBAR_BG, image=self.images["idle"])
 
 
 class BackupsPage(BasePage):
@@ -4351,7 +4839,7 @@ class App(tk.Tk):
     NAV_GROUPS = (
         (None, [("home", "Home"), ("security", "Security checkup"), ("schedule", "Schedule")]),
         ("Protection", [("firewall", "Firewall"), ("antivirus", "Virus scan"),
-                        ("antimalware", "Spyware check")]),
+                        ("quarantine", "Quarantine"), ("antimalware", "Spyware check")]),
         ("Hosting", [("website", "My website"), ("server", "Minecraft server"),
                      ("backups", "Backups")]),
         ("Minecraft", [("minecraft", "Plugins"), ("players", "Players"),
@@ -4361,12 +4849,24 @@ class App(tk.Tk):
     def __init__(self, start_pages=()):
         super().__init__()
         self.title("m73mz - Easy Computer Care")
-        self.geometry("1160x820")
-        self.minsize(1000, 700)
+        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
+        width = min(1160, int(screen_w * 0.94))
+        height = min(820, int(screen_h * 0.88))
+        self.geometry(f"{width}x{height}+{max(0, (screen_w - width) // 2)}+"
+                      f"{max(0, (screen_h - height) // 3)}")
+        self.minsize(min(1000, width), min(700, height))
         self.configure(bg=BG)
         make_styles(self)
         self.findings = {"virus": None, "virus_at": None, "spyware": None,
                          "spyware_at": None, "website": "off"}
+
+        self._folder_save = None
+        saved = be.saved_folders()
+        self.site_folder = tk.StringVar(value=saved.get("website") or be.default_site_folder())
+        self.server_folder = tk.StringVar(
+            value=saved.get("minecraft") or be.default_minecraft_folder())
+        for variable in (self.site_folder, self.server_folder):
+            variable.trace_add("write", lambda *_args: self._folders_changed())
 
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
@@ -4376,27 +4876,30 @@ class App(tk.Tk):
         sidebar.grid_propagate(False)
 
         brand = tk.Frame(sidebar, bg=SIDEBAR_BG)
-        brand.pack(fill="x", padx=22, pady=(24, 16))
+        brand.pack(fill="x", padx=22, pady=(18, 12))
         tk.Label(brand, text="m73mz", font=("DejaVu Sans", 20, "bold"), bg=SIDEBAR_BG,
                  fg="#ffffff").pack(anchor="w")
         tk.Label(brand, text="Easy computer care", font=FONT_SMALL, bg=SIDEBAR_BG,
                  fg=SIDEBAR_TEXT).pack(anchor="w", pady=(2, 0))
 
         self.nav_items = {}
+        tube_images = {"idle": test_tube_image(SIDEBAR_BG, SIDEBAR_TEXT),
+                       "active": test_tube_image(SIDEBAR_ACTIVE, "#ffffff")}
         for heading, entries in self.NAV_GROUPS:
             if heading is None:
                 tk.Frame(sidebar, bg=SIDEBAR_BG, height=4).pack(fill="x")
             else:
                 tk.Label(sidebar, text=heading.upper(), font=FONT_TINY, bg=SIDEBAR_BG,
-                         fg="#5b6c85", anchor="w", padx=22).pack(fill="x", pady=(14, 4))
+                         fg="#5b6c85", anchor="w", padx=22).pack(fill="x", pady=(8, 3))
             for key, label in entries:
-                item = NavItem(sidebar, label, lambda k=key: self.show_page(k))
+                images = tube_images if key == "quarantine" else None
+                item = NavItem(sidebar, label, lambda k=key: self.show_page(k), images=images)
                 item.pack(fill="x")
                 self.nav_items[key] = item
 
         tk.Label(sidebar, text="A password window may open.\nThat is normal.", font=FONT_SMALL,
                  bg=SIDEBAR_BG, fg="#5b6c85", justify="left", anchor="w").pack(
-            side="bottom", fill="x", padx=22, pady=18)
+            side="bottom", fill="x", padx=22, pady=10)
 
         self.content = ttk.Frame(self)
         self.content.grid(row=0, column=1, sticky="nsew")
@@ -4409,6 +4912,7 @@ class App(tk.Tk):
             "schedule": SchedulePage(self.content, self),
             "firewall": FirewallPage(self.content, self),
             "antivirus": AntivirusPage(self.content, self),
+            "quarantine": QuarantinePage(self.content, self),
             "antimalware": AntimalwarePage(self.content, self),
             "website": WebsitePage(self.content, self),
             "server": MinecraftServerPage(self.content, self),
@@ -4450,7 +4954,24 @@ class App(tk.Tk):
         if hasattr(page, "on_show"):
             page.on_show()
 
+    def _folders_changed(self):
+        """Save the folders a moment after the last change, so they are kept for next time."""
+        if self._folder_save is not None:
+            self.after_cancel(self._folder_save)
+        self._folder_save = self.after(400, self._save_folders)
+
+    def _save_folders(self):
+        self._folder_save = None
+        try:
+            be.save_folders(self.site_folder.get().strip(),
+                            self.server_folder.get().strip())
+        except OSError:
+            pass
+
     def _on_close(self):
+        if self._folder_save is not None:
+            self.after_cancel(self._folder_save)
+            self._save_folders()
         self.pages["website"].close()
         self.pages["server"].close()
         self.destroy()
