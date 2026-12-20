@@ -8,6 +8,7 @@ built-in static web server for serving a folder.
 import os
 import queue
 import threading
+import time
 import webbrowser
 
 try:
@@ -19,27 +20,57 @@ except ImportError:
 
 import backend as be
 
-FONT = ("DejaVu Sans", 12)
+FONT = ("DejaVu Sans", 11)
 FONT_SMALL = ("DejaVu Sans", 10)
-FONT_BOLD = ("DejaVu Sans", 12, "bold")
-HEADING_FONT = ("DejaVu Sans", 22, "bold")
-SECTION_FONT = ("DejaVu Sans", 15, "bold")
-BIG_BUTTON_FONT = ("DejaVu Sans", 14, "bold")
+FONT_BOLD = ("DejaVu Sans", 11, "bold")
+FONT_TINY = ("DejaVu Sans", 9, "bold")
+HEADING_FONT = ("DejaVu Sans", 21, "bold")
+SECTION_FONT = ("DejaVu Sans", 13, "bold")
+BIG_BUTTON_FONT = ("DejaVu Sans", 12, "bold")
 
-BG = "#eef2f7"
+BG = "#f5f7fb"
 CARD_BG = "#ffffff"
-TEXT = "#1b2733"
-MUTED = "#5b6b7b"
-GREEN = "#1e7e34"
-RED = "#b3261e"
-BLUE = "#1f5fa8"
+BORDER = "#dfe5ef"
+SIDEBAR_BG = "#111a2b"
+SIDEBAR_TEXT = "#a9b7cc"
+SIDEBAR_HOVER = "#1b2740"
+SIDEBAR_ACTIVE = "#2563eb"
+SIDEBAR_MARK = "#93b4f8"
+TEXT = "#0f1b2d"
+MUTED = "#64748b"
+GREEN = "#067647"
+RED = "#b42318"
+AMBER = "#b54708"
+BLUE = "#2563eb"
 
 STATUS_COLORS = {
-    "info": ("#e8edf3", "#425466"),
-    "ok": ("#e6f4ea", GREEN),
-    "warn": ("#fdf2e3", "#a05a00"),
-    "bad": ("#fdecea", RED),
+    "info": ("#f2f4f7", "#475467"),
+    "ok": ("#e7f7ee", GREEN),
+    "warn": ("#fef4e6", AMBER),
+    "bad": ("#fdeceb", RED),
 }
+
+PADLOCK = (
+    "...####...",
+    "..#....#..",
+    "..#....#..",
+    "..#....#..",
+    ".########.",
+    ".########.",
+    ".##.##.###",
+    ".##.##.###",
+    ".########.",
+    "##########",
+)
+
+
+def padlock_image(background, colour):
+    """A small padlock drawn pixel by pixel, so the status line shows a lock in any font."""
+    image = tk.PhotoImage(width=len(PADLOCK[0]), height=len(PADLOCK))
+    for row, cells in enumerate(PADLOCK):
+        line = "{" + " ".join(colour if cell == "#" else background for cell in cells) + "}"
+        image.put(line, (0, row))
+    return image
 
 
 def make_styles(root):
@@ -51,28 +82,57 @@ def make_styles(root):
     style.configure(".", font=FONT, background=BG, foreground=TEXT)
     style.configure("TFrame", background=BG)
     style.configure("TLabel", background=BG, foreground=TEXT)
+    style.configure("Heading.TLabel", background=BG, foreground=TEXT, font=HEADING_FONT)
+    style.configure("Sub.TLabel", background=BG, foreground=MUTED, font=FONT)
     style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=FONT_SMALL)
-    style.configure("Card.TFrame", background=CARD_BG, bordercolor="#d5dde6",
+    style.configure("Card.TFrame", background=CARD_BG, bordercolor=BORDER,
                     relief="solid", borderwidth=1)
     style.configure("CardInner.TFrame", background=CARD_BG)
     style.configure("Card.TLabel", background=CARD_BG, foreground=TEXT)
-    style.configure("CardMuted.TLabel", background=CARD_BG, foreground=MUTED)
+    style.configure("CardMuted.TLabel", background=CARD_BG, foreground=MUTED, font=FONT_SMALL)
     style.configure("CardTitle.TLabel", background=CARD_BG, foreground=TEXT, font=SECTION_FONT)
-    style.configure("TButton", font=FONT, padding=(14, 8))
-    style.configure("Big.TButton", font=BIG_BUTTON_FONT, padding=(20, 12))
-    style.configure("Primary.TButton", font=BIG_BUTTON_FONT, padding=(20, 12),
-                    background=BLUE, foreground="white")
+    style.configure("RowTitle.TLabel", background=CARD_BG, foreground=TEXT, font=FONT_BOLD)
+
+    style.configure("TButton", font=FONT_BOLD, padding=(14, 7), background=CARD_BG,
+                    foreground=TEXT, bordercolor="#cbd5e1", relief="flat", borderwidth=1)
+    style.map("TButton",
+              background=[("pressed", "#e2e8f0"), ("active", "#eef2f8"),
+                          ("disabled", "#f4f6fa")],
+              foreground=[("disabled", "#98a2b3")])
+    style.configure("Big.TButton", font=BIG_BUTTON_FONT, padding=(18, 10), background=CARD_BG,
+                    foreground=TEXT, bordercolor="#cbd5e1", relief="flat", borderwidth=1)
+    style.map("Big.TButton",
+              background=[("pressed", "#e2e8f0"), ("active", "#eef2f8"),
+                          ("disabled", "#f4f6fa")],
+              foreground=[("disabled", "#98a2b3")])
+    style.configure("Primary.TButton", font=BIG_BUTTON_FONT, padding=(20, 11),
+                    background=BLUE, foreground="#ffffff", bordercolor=BLUE,
+                    relief="flat", borderwidth=1)
     style.map("Primary.TButton",
-              background=[("active", "#174a82"), ("disabled", "#9bb4cf")],
-              foreground=[("disabled", "#f2f5f8")])
-    style.configure("Nav.TButton", font=FONT, padding=(16, 14), anchor="w",
-                    relief="flat", background=BG)
-    style.map("Nav.TButton", background=[("active", "#dbe6f3")])
-    style.configure("NavActive.TButton", font=FONT_BOLD, padding=(16, 14), anchor="w",
-                    relief="flat", background="#d0e0f5")
-    style.configure("Treeview", font=FONT_SMALL, rowheight=26, background=CARD_BG,
-                    fieldbackground=CARD_BG, foreground=TEXT)
-    style.configure("Treeview.Heading", font=("DejaVu Sans", 10, "bold"), background="#dde5ee")
+              background=[("pressed", "#1e40af"), ("active", "#1d4ed8"),
+                          ("disabled", "#bcd0f7")],
+              foreground=[("disabled", "#f4f8ff")])
+    style.configure("Danger.TButton", font=FONT_BOLD, padding=(14, 7), background=CARD_BG,
+                    foreground=RED, bordercolor="#f0c2bd", relief="flat", borderwidth=1)
+    style.map("Danger.TButton", background=[("active", "#fdeceb")])
+    style.configure("Ghost.TButton", font=FONT_SMALL, padding=(10, 6), background=BG,
+                    foreground=MUTED, bordercolor=BG, relief="flat", borderwidth=0)
+    style.map("Ghost.TButton", background=[("active", "#e8edf6")],
+              foreground=[("active", TEXT)])
+    style.configure("TEntry", fieldbackground="#ffffff", bordercolor="#cbd5e1",
+                    padding=(7, 5))
+    style.map("TEntry", bordercolor=[("focus", BLUE)])
+    style.configure("TCombobox", fieldbackground="#ffffff", background=CARD_BG,
+                    foreground=TEXT, padding=(6, 4))
+    style.configure("TCheckbutton", background=BG, foreground=TEXT)
+    style.configure("Treeview", font=FONT_SMALL, rowheight=27, background=CARD_BG,
+                    fieldbackground=CARD_BG, foreground=TEXT, bordercolor=BORDER)
+    style.configure("Treeview.Heading", font=("DejaVu Sans", 10, "bold"),
+                    background="#eef2f8", foreground=TEXT, relief="flat")
+    style.map("Treeview", background=[("selected", "#dbeafe")],
+              foreground=[("selected", TEXT)])
+    style.configure("Card.TCheckbutton", background=CARD_BG, foreground=TEXT, font=FONT)
+    style.map("Card.TCheckbutton", background=[("active", CARD_BG)])
 
 
 class LogView(ttk.Frame):
@@ -81,9 +141,10 @@ class LogView(ttk.Frame):
     def __init__(self, master):
         super().__init__(master)
         self.text = tk.Text(
-            self, wrap="word", state="disabled", relief="flat", padx=8, pady=6,
-            bg="#12161b", fg="#dbe2e8", insertbackground="#dbe2e8",
-            font=tkfont.nametofont("TkFixedFont"), height=14,
+            self, wrap="word", state="disabled", relief="flat", padx=12, pady=10,
+            bg="#0f172a", fg="#d5dfee", insertbackground="#d5dfee",
+            selectbackground="#2563eb", selectforeground="#ffffff",
+            font=tkfont.nametofont("TkFixedFont"), height=12,
         )
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
@@ -154,31 +215,50 @@ class Job:
         self.widget.after(100, self._pump)
 
 
+def open_sharing_link(emit, tunnel, local_address, lines):
+    """Download cloudflared if needed, open the tunnel and return its public address."""
+    be.ensure_cloudflared(emit)
+    ready = queue.Queue()
+    tunnel.start(local_address, lines.put, ready.put)
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        try:
+            return ready.get(timeout=0.5)
+        except queue.Empty:
+            if not tunnel.running:
+                raise RuntimeError("cloudflared stopped before it could give a public address.")
+    tunnel.stop()
+    raise RuntimeError("Cloudflare did not send a public address in time. "
+                       "Check the internet connection, then try again.")
+
+
 class BasePage(ttk.Frame):
-    """A page with a heading, a status box, and command output hidden under Details."""
+    """A page with a heading, a status line, and the command log hidden behind a button."""
 
     def __init__(self, master, app, title, subtitle):
-        super().__init__(master, padding=(28, 24))
+        super().__init__(master, padding=(34, 26, 34, 22))
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(5, weight=1)
 
-        ttk.Label(self, text=title, font=HEADING_FONT).grid(row=0, column=0, sticky="w")
-        ttk.Label(self, text=subtitle, style="Muted.TLabel", wraplength=560,
-                  justify="left").grid(row=1, column=0, sticky="w", pady=(6, 16))
+        ttk.Label(self, text=title, style="Heading.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self, text=subtitle, style="Sub.TLabel", wraplength=820,
+                  justify="left").grid(row=1, column=0, sticky="w", pady=(6, 18))
 
         self.body = ttk.Frame(self)
         self.body.grid(row=2, column=0, sticky="ew")
         self.body.columnconfigure(0, weight=1)
 
         self.status_var = tk.StringVar(value="")
-        self.status_label = tk.Label(self, textvariable=self.status_var, font=FONT_BOLD,
-                                     anchor="w", justify="left", wraplength=600,
-                                     padx=16, pady=12, bg="#e8edf3", fg=TEXT)
-        self.status_label.grid(row=3, column=0, sticky="ew", pady=(16, 10))
+        self.status_label = tk.Label(
+            self, textvariable=self.status_var, font=FONT_BOLD, anchor="w", justify="left",
+            wraplength=820, padx=16, pady=12, bg=STATUS_COLORS["info"][0], fg=TEXT,
+            highlightthickness=1, highlightbackground=BORDER)
+        self.status_label.grid(row=3, column=0, sticky="ew", pady=(18, 10))
         self.status_label.grid_remove()
 
-        self.details_btn = ttk.Button(self, text="Show details", command=self.toggle_details)
+        self.details_btn = ttk.Button(self, text="Show technical details", style="Ghost.TButton",
+                                      command=self.toggle_details)
         self.details_btn.grid(row=4, column=0, sticky="w")
 
         self.log_frame = ttk.Frame(self)
@@ -188,9 +268,14 @@ class BasePage(ttk.Frame):
         self.log.grid(row=0, column=0, sticky="nsew")
         self._details_shown = False
 
-    def set_status(self, text, kind="info"):
+    def set_status(self, text, kind="info", lock=False):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         self.status_label.configure(bg=bg, fg=fg)
+        if lock:
+            self._lock_icon = padlock_image(bg, fg)
+            self.status_label.configure(image=self._lock_icon, compound="left")
+        else:
+            self.status_label.configure(image="", compound="none")
         self.status_var.set(text)
         self.status_label.grid()
 
@@ -199,11 +284,11 @@ class BasePage(ttk.Frame):
 
     def show_details(self, show):
         if show:
-            self.log_frame.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
-            self.details_btn.configure(text="Hide details")
+            self.log_frame.grid(row=5, column=0, sticky="nsew", pady=(10, 0))
+            self.details_btn.configure(text="Hide technical details")
         else:
             self.log_frame.grid_remove()
-            self.details_btn.configure(text="Show details")
+            self.details_btn.configure(text="Show technical details")
         self._details_shown = bool(show)
 
     def run_job(self, work, buttons, busy_text, on_finish=None, on_error=None):
@@ -480,6 +565,373 @@ class FirewallPage(BasePage):
             self.show_details(True)
 
 
+class ScrollArea(ttk.Frame):
+    """A vertical scrolling area: add widgets to .inner."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, borderwidth=0, height=340)
+        scroll = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas)
+        self.inner.columnconfigure(0, weight=1)
+        window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self._window = window
+        self.canvas.configure(yscrollcommand=scroll.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.inner.bind("<Configure>",
+                        lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>",
+                         lambda event: self.canvas.itemconfigure(self._window, width=event.width))
+
+    def bind_wheel(self):
+        """Let the mouse wheel scroll this area wherever the pointer is inside it."""
+        self._bind_wheel(self)
+
+    def _bind_wheel(self, widget):
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(sequence, self._scroll)
+        for child in widget.winfo_children():
+            self._bind_wheel(child)
+
+    def _scroll(self, event):
+        if event.num == 4:
+            step = -1
+        elif event.num == 5:
+            step = 1
+        else:
+            step = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(step, "units")
+
+    def clear(self):
+        for child in self.inner.winfo_children():
+            child.destroy()
+
+
+class SecurityPage(BasePage):
+    """One-click hardening checkup with a score and a Fix button per item."""
+
+    LABELS = {be.PASS: ("Pass", "ok"), be.WARN: ("Warning", "warn"), be.FAIL: ("Fail", "bad")}
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Security checkup",
+                         "Checks the important protections on this computer and scores them. "
+                         "Press the button to start — it takes a few seconds.")
+        self.rowconfigure(2, weight=1)
+        self.rowconfigure(5, weight=0)
+        self.body.grid_configure(sticky="nsew")
+        self.body.rowconfigure(1, weight=1)
+        self._results = []
+        self._ssh_choice = False
+
+        top = ttk.Frame(self.body)
+        top.grid(row=0, column=0, sticky="ew")
+        self.check_btn = ttk.Button(top, text="Check this computer", style="Primary.TButton",
+                                    command=self.check)
+        self.check_btn.grid(row=0, column=0)
+        self.score_var = tk.StringVar(value="Not checked yet")
+        self.score_label = tk.Label(top, textvariable=self.score_var, font=("DejaVu Sans", 15, "bold"),
+                                    padx=18, pady=10, bg="#e8edf3", fg=TEXT)
+        self.score_label.grid(row=0, column=1, padx=(16, 0), sticky="w")
+
+        self.scroll = ScrollArea(self.body)
+        self.scroll.grid(row=1, column=0, sticky="nsew", pady=(16, 0))
+        self.set_status("Press “Check this computer” to see how safe this computer is.", "info")
+        self._render()
+
+    def on_show(self):
+        self._update_preview()
+        self._update_integrity_summary()
+
+    def _preset_ports(self):
+        try:
+            website_page = self.app.pages["website"]
+            server_page = self.app.pages["server"]
+        except KeyError:
+            raise ValueError("The website and Minecraft server pages are not ready yet.")
+        text = website_page.port_var.get().strip() or "8000"
+        try:
+            website = int(text)
+        except ValueError:
+            raise ValueError("The website port is not a number. Change it on the My website page.")
+        folder = server_page._server_folder()
+        _enabled, rcon, _password = be.rcon_settings(folder)
+        return website, be.server_port(folder), rcon
+
+    def _build_preset(self):
+        card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
+        card.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="Hosting firewall preset", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(card, style="CardMuted.TLabel", wraplength=540, justify="left",
+                  text="Opens only the ports your website and Minecraft server use, and blocks "
+                       "everything else coming in from other computers.").grid(
+            row=1, column=0, sticky="w", pady=(4, 8))
+        self.ssh_var = tk.BooleanVar(value=self._ssh_choice)
+        ttk.Checkbutton(card, text="Also allow SSH logins on port 22", style="Card.TCheckbutton",
+                        variable=self.ssh_var, command=self._ssh_toggled).grid(
+            row=2, column=0, sticky="w")
+        ttk.Label(card, text="Rules that will be added:", style="RowTitle.TLabel").grid(
+            row=3, column=0, sticky="w", pady=(10, 4))
+        self._preview_box = tk.Listbox(card, height=7, font=FONT_SMALL, activestyle="none",
+                                        exportselection=False, relief="flat", bg="#f7f9fc",
+                                        highlightthickness=1, highlightbackground="#d5dde6")
+        self._preview_box.grid(row=4, column=0, sticky="ew")
+        self._ports_var = tk.StringVar(value="")
+        ttk.Label(card, textvariable=self._ports_var, style="CardMuted.TLabel").grid(
+            row=5, column=0, sticky="w", pady=(6, 0))
+        self._preset_btn = ttk.Button(card, text="Apply these firewall rules",
+                                       style="Primary.TButton", command=self.apply_preset)
+        self._preset_btn.grid(row=6, column=0, sticky="w", pady=(10, 0))
+        self._update_preview()
+
+    def _build_integrity(self):
+        card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="File integrity check", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(card, style="CardMuted.TLabel", wraplength=540, justify="left",
+                  text="Remembers what the files in your website and Minecraft server folders "
+                       "look like, so a file that was added, removed or changed shows up here.").grid(
+            row=1, column=0, sticky="w", pady=(4, 8))
+
+        buttons = ttk.Frame(card, style="CardInner.TFrame")
+        buttons.grid(row=2, column=0, sticky="w")
+        self.baseline_btn = ttk.Button(buttons, text="Remember how the files are now",
+                                        command=self.remember_files)
+        self.baseline_btn.grid(row=0, column=0)
+        self.verify_btn = ttk.Button(buttons, text="Check for changes", command=self.verify_files)
+        self.verify_btn.grid(row=0, column=1, padx=(10, 0))
+        self.accept_btn = ttk.Button(buttons, text="Accept the current state",
+                                      command=self.accept_files, state="disabled")
+        self.accept_btn.grid(row=0, column=2, padx=(10, 0))
+
+        self.integrity_var = tk.StringVar(value="")
+        ttk.Label(card, textvariable=self.integrity_var, style="CardMuted.TLabel",
+                  wraplength=540, justify="left").grid(row=3, column=0, sticky="w", pady=(10, 0))
+
+        self.changes = ttk.Treeview(card, columns=("folder", "file", "change"),
+                                     show="headings", height=6, selectmode="browse")
+        for column, heading, width in (("folder", "Folder", 150), ("file", "File", 330),
+                                        ("change", "What happened", 150)):
+            self.changes.heading(column, text=heading)
+            self.changes.column(column, width=width)
+        self.changes.tag_configure("warn", foreground="#a05a00")
+        self.changes.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self.changes.grid_remove()
+        self._update_integrity_summary()
+
+    def _update_integrity_summary(self):
+        summary = be.integrity_summary()
+        if summary is None:
+            self.integrity_var.set("Nothing is remembered yet. Press “Remember how the files "
+                                   "are now” to start.")
+        else:
+            made, folders, files = summary
+            self.integrity_var.set(f"Remembered on {made or 'an earlier day'}: {files} "
+                                   f"file{'s' if files != 1 else ''} in {folders} "
+                                   f"folder{'s' if folders != 1 else ''}.")
+
+    def _integrity_folders(self):
+        site, server = self._folders()
+        folders = []
+        for folder in (site, server):
+            path = os.path.abspath(os.path.expanduser(folder))
+            if path not in folders:
+                folders.append(path)
+        return folders
+
+    def _integrity_buttons(self):
+        return [self.baseline_btn, self.verify_btn, self.accept_btn, self.check_btn]
+
+    def remember_files(self):
+        folders = self._integrity_folders()
+        self._clear_changes()
+        self.run_job(lambda emit: be.build_integrity_baseline(folders, emit),
+                     self._integrity_buttons(),
+                     "Remembering how your files look now… Please wait.",
+                     on_finish=self._remembered)
+
+    def _remembered(self, _state):
+        self._update_integrity_summary()
+        self.set_status("Saved. From now on “Check for changes” compares your files with "
+                        "this.", "ok")
+
+    def accept_files(self):
+        if not messagebox.askyesno(
+                "Accept the current state?",
+                "The files will be remembered as they are now.\n\n"
+                "Do this only when the changes above are ones you expected."):
+            return
+        self.remember_files()
+
+    def verify_files(self):
+        folders = self._integrity_folders()
+        self.run_job(lambda emit: be.integrity_changes(folders, emit),
+                     self._integrity_buttons(),
+                     "Comparing your files with what was remembered… Please wait.",
+                     on_finish=self._changes_found)
+
+    def _clear_changes(self):
+        for item in self.changes.get_children():
+            self.changes.delete(item)
+        self.changes.grid_remove()
+        self.accept_btn.state(["disabled"])
+
+    def _changes_found(self, changes):
+        self._clear_changes()
+        if not changes:
+            self.set_status("No changes: every file is exactly as it was remembered.", "ok")
+            return
+        for change in changes:
+            self.changes.insert("", "end", tags=("warn",), values=(
+                os.path.basename(change["folder"]),
+                change["path"],
+                {"added": "Added", "removed": "Removed",
+                 "changed": "Changed"}.get(change["kind"], change["kind"])))
+        self.changes.grid()
+        self.accept_btn.state(["!disabled"])
+        count = len(changes)
+        self.set_status(
+            f"{count} file{'s' if count != 1 else ''} differ from what was remembered. Look "
+            "at the list, and press “Accept the current state” if the changes are expected.",
+            "warn")
+
+    def _ssh_toggled(self):
+        self._ssh_choice = self.ssh_var.get()
+        self._update_preview()
+
+    def _update_preview(self):
+        self._preview_box.delete(0, "end")
+        try:
+            website, minecraft, rcon = self._preset_ports()
+            steps = be.hosting_preset_commands(website, minecraft, rcon, self._ssh_choice)
+        except ValueError as exc:
+            self._ports_var.set("")
+            self._preview_box.insert("end", str(exc))
+            return
+        self._ports_var.set(f"Website port {website} · Minecraft port {minecraft} · "
+                            f"RCON port {rcon}")
+        for number, (description, _args) in enumerate(steps, 1):
+            self._preview_box.insert("end", f"{number}. {description}")
+
+    def apply_preset(self):
+        try:
+            website, minecraft, rcon = self._preset_ports()
+            be.hosting_preset_commands(website, minecraft, rcon, self._ssh_choice)
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        if not be.has_tool("ufw"):
+            self.set_status("The firewall program (ufw) is not installed. Install it with: "
+                            "sudo apt install ufw", "bad")
+            return
+        allow_ssh = self._ssh_choice
+        self.run_job(
+            lambda emit: be.apply_hosting_preset(website, minecraft, rcon, allow_ssh, emit),
+            [self.check_btn, self._preset_btn],
+            "Applying the hosting firewall rules… Please enter your password if asked.",
+            on_finish=self._preset_done)
+
+    def _preset_done(self, code):
+        self.show_details(True)
+        if code == 0:
+            self.set_status("The hosting firewall preset is on. Only the ports you chose are "
+                            "open from other computers.", "ok")
+        else:
+            self.set_status("Some of the firewall rules could not be added. See details below.",
+                            "bad")
+
+    def _folders(self):
+        site = self.app.pages["website"].folder_var.get().strip() or be.default_site_folder()
+        server = self.app.pages["server"]._server_folder()
+        return site, server
+
+    def check(self):
+        site, server = self._folders()
+        self.run_job(lambda emit: be.security_checkup(server, site, emit),
+                     [self.check_btn],
+                     "Checking this computer… This can take a few seconds.",
+                     on_finish=self._show_results)
+
+    def _show_results(self, results):
+        self._results = list(results or [])
+        score = be.security_score(self._results)
+        passed = sum(1 for item in self._results if item["status"] == be.PASS)
+        warned = sum(1 for item in self._results if item["status"] == be.WARN)
+        failed = sum(1 for item in self._results if item["status"] == be.FAIL)
+        if failed:
+            kind, word = "bad", "Needs attention"
+        elif warned:
+            kind, word = "warn", "Mostly fine"
+        else:
+            kind, word = "ok", "All good"
+        bg, fg = STATUS_COLORS[kind]
+        self.score_var.set(f"Score {score} / 100 · {word}")
+        self.score_label.configure(bg=bg, fg=fg)
+        self.set_status(
+            f"{passed} passed · {warned} warning{'s' if warned != 1 else ''} · "
+            f"{failed} failed", kind)
+        self.check_btn.configure(text="Check again")
+        self._render()
+
+    def _render(self):
+        self.scroll.clear()
+        self._build_preset()
+        self._build_integrity()
+        if not self._results:
+            ttk.Label(self.scroll.inner, text="Nothing has been checked yet.").grid(
+                row=2, column=0, sticky="w")
+            self.scroll.bind_wheel()
+            return
+        for index, item in enumerate(self._results, 2):
+            self._add_row(index, item)
+        self.scroll.bind_wheel()
+
+    def _add_row(self, index, item):
+        card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
+        card.grid(row=index, column=0, sticky="ew", pady=(0, 10))
+        card.columnconfigure(1, weight=1)
+        label, kind = self.LABELS.get(item["status"], ("Unknown", "info"))
+        bg, fg = STATUS_COLORS[kind]
+        tk.Label(card, text=label, font=("DejaVu Sans", 10, "bold"), bg=bg, fg=fg,
+                 padx=10, pady=4, width=8).grid(row=0, column=0, sticky="nw")
+        ttk.Label(card, text=item["title"], style="RowTitle.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(12, 0))
+        ttk.Label(card, text=item["detail"], style="CardMuted.TLabel", wraplength=520,
+                  justify="left").grid(row=1, column=1, sticky="w", padx=(12, 0), pady=(6, 0))
+        fix = item.get("fix")
+        if fix:
+            ttk.Button(card, text=fix["label"],
+                       command=lambda f=fix: self._apply_fix(f)).grid(
+                row=0, column=2, rowspan=2, sticky="e", padx=(12, 0))
+
+    def _apply_fix(self, fix):
+        if fix["kind"] == "page":
+            self.app.show_page(fix["page"])
+            return
+        commands = [list(command) for command in fix["commands"]]
+
+        def work(emit):
+            return be.run_fix_commands(commands, emit)
+
+        self.run_job(work, [self.check_btn],
+                     f"{fix['label']}… Please enter your password if asked.",
+                     on_finish=self._fixed)
+
+    def _fixed(self, code):
+        if code == 0:
+            self.set_status("Done. Checking again to see the change…", "ok")
+            self.check()
+        else:
+            self.set_status("That change could not be made. See details below.", "bad")
+            self.show_details(True)
+
+
 class AntivirusPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Virus scan",
@@ -599,8 +1051,11 @@ class WebsitePage(BasePage):
                          "Shows a folder of web pages to other phones and computers "
                          "on your home network.")
         self.server = be.WebsiteServer()
+        self.tunnel = be.Tunnel()
         self._lines = queue.Queue()
         self._network_url = ""
+        self._public_url = ""
+        self._sharing = False
 
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
@@ -642,6 +1097,28 @@ class WebsitePage(BasePage):
         self.address_label.grid(row=3, column=0, sticky="ew", pady=(16, 0))
         self.address_label.grid_remove()
 
+        row4 = ttk.Frame(self.body)
+        row4.grid(row=4, column=0, sticky="w", pady=(12, 0))
+        self.share_btn = ttk.Button(row4, text="Share on the internet", style="Big.TButton",
+                                    command=self.share, state="disabled")
+        self.share_btn.grid(row=0, column=0)
+        self.unshare_btn = ttk.Button(row4, text="Stop sharing", command=self.stop_sharing,
+                                      state="disabled")
+        self.unshare_btn.grid(row=0, column=1, padx=(10, 0))
+        self.copy_link_btn = ttk.Button(row4, text="Copy public address",
+                                        command=self.copy_link, state="disabled")
+        self.copy_link_btn.grid(row=0, column=2, padx=(10, 0))
+        ttk.Label(row4, text="(works anywhere, not only at home)",
+                  style="Muted.TLabel").grid(row=0, column=3, padx=(10, 0))
+
+        self.public_var = tk.StringVar(value="")
+        self.public_label = tk.Label(
+            self.body, textvariable=self.public_var, font=("DejaVu Sans", 13, "bold"),
+            bg="#e6f4ea", fg=GREEN, anchor="w", justify="left", padx=18, pady=14,
+            wraplength=580)
+        self.public_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        self.public_label.grid_remove()
+
         self.set_status("Your website is stopped.", "info")
         self.after(150, self._drain)
 
@@ -680,6 +1157,8 @@ class WebsitePage(BasePage):
         self.app.findings["website"] = "on"
 
     def stop(self):
+        if self.tunnel.running:
+            self.stop_sharing()
         self.server.stop()
         self._set_running(False)
         self.address_label.grid_remove()
@@ -701,7 +1180,68 @@ class WebsitePage(BasePage):
         self.clipboard_append(self._network_url)
         self.set_status("Address copied. You can now paste it into a message.", "ok")
 
+    def share(self):
+        if self._sharing or self.tunnel.running:
+            return
+        if not self.server.running:
+            self.set_status("Start your website first, then share it.", "warn")
+            return
+        port = self.port_var.get().strip()
+        local = f"http://127.0.0.1:{port}/"
+        self._sharing = True
+        self.set_status("Opening a secure sharing link… This takes a few seconds.", "info")
+        Job(self, self.log, [self.share_btn, self.unshare_btn, self.copy_link_btn,
+                             self.details_btn],
+            lambda emit: open_sharing_link(emit, self.tunnel, local, self._lines),
+            on_finish=self._sharing_started, on_error=self._sharing_failed).start()
+
+    def _sharing_started(self, address):
+        self._sharing = False
+        if not address:
+            self._set_sharing(False)
+            self.set_status("The sharing link could not be made. See details below.", "bad")
+            return
+        self._public_url = address
+        self.clipboard_clear()
+        self.clipboard_append(address)
+        self.public_var.set(f"Anyone can open your website at:\n{address}")
+        self.public_label.grid()
+        self._set_sharing(True)
+        self.set_status("Your website can be reached from anywhere now, and the address is "
+                        "copied. Paste it into a message to share it.", "ok")
+        self.log.append(f"Public address: {address}")
+
+    def _sharing_failed(self, exc):
+        self._sharing = False
+        self.show_details(True)
+        self._set_sharing(False)
+        self.set_status(f"The sharing link could not be made: {exc}", "bad")
+
+    def stop_sharing(self):
+        self.tunnel.stop(self.log.append)
+        self._set_sharing(False)
+        self.set_status("Sharing is off. The address no longer works.", "info")
+
+    def copy_link(self):
+        if not self._public_url:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._public_url)
+        self.set_status("Public address copied. You can now paste it into a message.", "ok")
+
+    def _set_sharing(self, sharing):
+        if not sharing:
+            self._public_url = ""
+            self.public_var.set("")
+            self.public_label.grid_remove()
+        self.share_btn.state(
+            ["disabled"] if sharing or not self.server.running or self._sharing else ["!disabled"])
+        self.unshare_btn.state(["!disabled"] if sharing else ["disabled"])
+        self.copy_link_btn.state(["!disabled"] if sharing else ["disabled"])
+
     def close(self):
+        if self.tunnel.running:
+            self.tunnel.stop()
         if self.server.running:
             self.server.stop()
 
@@ -713,6 +1253,9 @@ class WebsitePage(BasePage):
         self.folder_entry.state(["disabled"] if running else ["!disabled"])
         self.port_entry.state(["disabled"] if running else ["!disabled"])
         self.browse_btn.state(["disabled"] if running else ["!disabled"])
+        self.share_btn.state(
+            ["!disabled"] if running and not self.tunnel.running and not self._sharing
+            else ["disabled"])
 
     def _drain(self):
         try:
@@ -757,7 +1300,7 @@ class MinecraftPage(BasePage):
             row=2, column=0, sticky="w", pady=(14, 4))
         row3 = ttk.Frame(self.body)
         row3.grid(row=3, column=0, sticky="ew")
-        ttk.Label(row3, text="Search:").grid(row=0, column=0)
+        ttk.Label(row3, text="Search (leave it empty for popular plugins):").grid(row=0, column=0)
         self.query_var = tk.StringVar(value="")
         self.query_entry = ttk.Entry(row3, textvariable=self.query_var)
         self.query_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
@@ -766,9 +1309,16 @@ class MinecraftPage(BasePage):
         self.search_btn.grid(row=0, column=2)
         row3.columnconfigure(1, weight=1)
 
-        self.results = tk.Listbox(self.body, height=4, font=FONT_SMALL, activestyle="none",
+        results_frame = ttk.Frame(self.body)
+        results_frame.grid(row=4, column=0, sticky="nsew", pady=(6, 0))
+        self.results = tk.Listbox(results_frame, height=4, font=FONT_SMALL, activestyle="none",
                                   exportselection=False)
-        self.results.grid(row=4, column=0, sticky="nsew", pady=(6, 0))
+        results_scroll = ttk.Scrollbar(results_frame, orient="vertical",
+                                       command=self.results.yview)
+        self.results.configure(yscrollcommand=results_scroll.set)
+        self.results.grid(row=0, column=0, sticky="nsew")
+        results_scroll.grid(row=0, column=1, sticky="ns")
+        results_frame.columnconfigure(0, weight=1)
         self.results.bind("<<ListboxSelect>>", lambda _event: self._show_selected_plugin())
         self.body.rowconfigure(4, weight=1)
 
@@ -781,9 +1331,16 @@ class MinecraftPage(BasePage):
 
         ttk.Label(self.body, text="Installed plugins", font=SECTION_FONT).grid(
             row=7, column=0, sticky="w", pady=(14, 4))
-        self.installed = tk.Listbox(self.body, height=4, font=FONT_SMALL, activestyle="none",
-                                    exportselection=False)
-        self.installed.grid(row=8, column=0, sticky="nsew", pady=(0, 6))
+        installed_frame = ttk.Frame(self.body)
+        installed_frame.grid(row=8, column=0, sticky="nsew", pady=(0, 6))
+        self.installed = tk.Listbox(installed_frame, height=4, font=FONT_SMALL,
+                                    activestyle="none", exportselection=False)
+        installed_scroll = ttk.Scrollbar(installed_frame, orient="vertical",
+                                         command=self.installed.yview)
+        self.installed.configure(yscrollcommand=installed_scroll.set)
+        self.installed.grid(row=0, column=0, sticky="nsew")
+        installed_scroll.grid(row=0, column=1, sticky="ns")
+        installed_frame.columnconfigure(0, weight=1)
         self.installed.bind("<<ListboxSelect>>", lambda _event: self._update_installed_buttons())
         self.body.rowconfigure(8, weight=1)
 
@@ -920,9 +1477,26 @@ class MinecraftPage(BasePage):
         if not filename:
             self._update_installed_buttons()
             return
-        self._changed.add(filename)
+        self._mark_changed(filename)
         self.refresh_installed()
-        self.set_status(f"{title} was installed. Restart the Minecraft server to use it.", "ok")
+        self.set_status(f"{title} was installed. {self._applied_hint()}", "ok")
+
+    def _server_running(self):
+        page = self.app.pages.get("server")
+        return bool(page is not None and page.server.running)
+
+    def _mark_changed(self, filename):
+        """Only a jar changed while the server runs needs a restart; a stopped server reads
+        the plugins folder the next time it starts."""
+        if self._server_running():
+            self._changed.add(filename)
+        else:
+            self._changed.discard(filename)
+
+    def _applied_hint(self):
+        if self._server_running():
+            return "Restart the Minecraft server to apply it."
+        return "It will be used the next time the server starts."
 
     def refresh_installed(self):
         self.installed.delete(0, "end")
@@ -934,6 +1508,14 @@ class MinecraftPage(BasePage):
                 line += "  — restart the server to apply"
             self.installed.insert("end", line)
         self._update_installed_buttons()
+
+    def clear_restart_flags(self):
+        """The server has started or stopped, so every jar in the plugins folder was read."""
+        if not self._changed:
+            return
+        self._changed.clear()
+        if self.winfo_ismapped():
+            self.refresh_installed()
 
     def _selected_installed(self):
         selection = self.installed.curselection()
@@ -958,10 +1540,10 @@ class MinecraftPage(BasePage):
             self.set_status(f"Could not change {item['name']}: {exc}", "bad")
             return
         self._changed.discard(item["filename"])
-        self._changed.add(new_name)
+        self._mark_changed(new_name)
         self.refresh_installed()
         word = "switched on" if enabled else "switched off"
-        self.set_status(f"{item['name']} was {word}. Restart the Minecraft server to apply it.", "ok")
+        self.set_status(f"{item['name']} was {word}. {self._applied_hint()}", "ok")
 
     def remove_selected(self):
         item = self._selected_installed()
@@ -978,8 +1560,7 @@ class MinecraftPage(BasePage):
             return
         self._changed.discard(item["filename"])
         self.refresh_installed()
-        self.set_status(f"{item['name']} was removed. Restart the Minecraft server to apply it.",
-                        "ok")
+        self.set_status(f"{item['name']} was removed. {self._applied_hint()}", "ok")
 
 
 class PlayersPage(BasePage):
@@ -1179,10 +1760,15 @@ class MinecraftServerPage(BasePage):
                          "Install and run a Paper Minecraft server. Friends on the same "
                          "network can join with the address shown below.")
         self.server = be.MinecraftServer()
+        self.tunnel = be.Tunnel()
         self._lines = queue.Queue()
         self._running_ui = False
         self._transitioning = False
         self._address = ""
+        self._public_url = ""
+        self._sharing = False
+        self._versions = []
+        self._versions_loaded = False
 
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
@@ -1199,13 +1785,17 @@ class MinecraftServerPage(BasePage):
         ttk.Label(row2, text="Minecraft version:").grid(row=0, column=0)
         self.version_var = tk.StringVar(
             value=be.detect_minecraft_version(self.folder_var.get()) or "")
-        self.version_entry = ttk.Entry(row2, textvariable=self.version_var, width=10)
-        self.version_entry.grid(row=0, column=1, padx=(10, 14))
+        self.version_box = ttk.Combobox(row2, textvariable=self.version_var, width=12,
+                                        values=self._versions)
+        self.version_box.grid(row=0, column=1, padx=(10, 14))
         self.install_btn = ttk.Button(row2, text="Install the server", style="Big.TButton",
                                        command=self.install)
         self.install_btn.grid(row=0, column=2)
-        ttk.Label(row2, text="(leave empty for the newest version)",
+        ttk.Label(row2, text="(choose one, or type it)",
                   style="Muted.TLabel").grid(row=0, column=3, padx=(10, 0))
+        self.versions_note = tk.StringVar(value="")
+        ttk.Label(row2, textvariable=self.versions_note, style="Muted.TLabel").grid(
+            row=0, column=4, padx=(10, 0))
 
         row3 = ttk.Frame(self.body)
         row3.grid(row=2, column=0, sticky="w", pady=(12, 0))
@@ -1220,7 +1810,7 @@ class MinecraftServerPage(BasePage):
         self.restart_btn.grid(row=0, column=2, padx=(10, 0))
 
         self._address_row = ttk.Frame(self.body)
-        self._address_row.grid(row=3, column=0, sticky="ew", pady=(14, 0))
+        self._address_row.grid(row=4, column=0, sticky="ew", pady=(14, 0))
         self.address_var = tk.StringVar(value="")
         self.address_label = tk.Label(self._address_row, textvariable=self.address_var,
                                       font=FONT_BOLD, bg="#ffffff", fg=TEXT, anchor="w",
@@ -1232,17 +1822,53 @@ class MinecraftServerPage(BasePage):
         self._address_row.columnconfigure(0, weight=1)
         self._address_row.grid_remove()
 
-        row5 = ttk.Frame(self.body)
-        row5.grid(row=4, column=0, sticky="ew", pady=(12, 0))
-        ttk.Label(row5, text="Command:").grid(row=0, column=0)
+        harden_row = ttk.Frame(self.body)
+        harden_row.grid(row=3, column=0, sticky="w", pady=(12, 0))
+        self.harden_btn = ttk.Button(harden_row, text="Harden server", style="Big.TButton",
+                                      command=self.harden)
+        self.harden_btn.grid(row=0, column=0)
+        ttk.Label(harden_row, text="(safer settings: online mode, whitelist, RCON off)",
+                  style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
+
+        self._share_row = ttk.Frame(self.body)
+        self._share_row.grid(row=5, column=0, sticky="w", pady=(12, 0))
+        self.share_btn = ttk.Button(self._share_row, text="Share on the internet",
+                                    style="Big.TButton", command=self.share, state="disabled")
+        self.share_btn.grid(row=0, column=0)
+        self.unshare_btn = ttk.Button(self._share_row, text="Stop sharing",
+                                      command=self.stop_sharing, state="disabled")
+        self.unshare_btn.grid(row=0, column=1, padx=(10, 0))
+        self.copy_link_btn = ttk.Button(self._share_row, text="Copy public address",
+                                        command=self.copy_link, state="disabled")
+        self.copy_link_btn.grid(row=0, column=2, padx=(10, 0))
+        ttk.Label(self._share_row, text="(works anywhere, not only at home)",
+                  style="Muted.TLabel").grid(row=0, column=3, padx=(10, 0))
+
+        self.public_var = tk.StringVar(value="")
+        self.public_label = tk.Label(
+            self.body, textvariable=self.public_var, font=FONT_BOLD, bg="#e6f4ea", fg=GREEN,
+            anchor="w", justify="left", padx=16, pady=12, wraplength=620)
+        self.public_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+        self.public_label.grid_remove()
+        self.public_note = ttk.Label(
+            self.body, style="Muted.TLabel", wraplength=680, justify="left",
+            text="Your Minecraft server needs a small free helper on each player's computer "
+                 "to use this address; the line for them to run is under Show details.")
+        self.public_note.grid(row=7, column=0, sticky="w", pady=(4, 0))
+        self.public_note.grid_remove()
+
+        command_row = ttk.Frame(self.body)
+        command_row.grid(row=8, column=0, sticky="ew", pady=(12, 0))
+        ttk.Label(command_row, text="Command:").grid(row=0, column=0)
         self.command_var = tk.StringVar(value="")
-        self.command_entry = ttk.Entry(row5, textvariable=self.command_var, state="disabled")
+        self.command_entry = ttk.Entry(command_row, textvariable=self.command_var,
+                                       state="disabled")
         self.command_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
         self.command_entry.bind("<Return>", lambda _event: self.send_command())
-        self.send_btn = ttk.Button(row5, text="Send", command=self.send_command,
+        self.send_btn = ttk.Button(command_row, text="Send", command=self.send_command,
                                     state="disabled")
         self.send_btn.grid(row=0, column=2)
-        row5.columnconfigure(1, weight=1)
+        command_row.columnconfigure(1, weight=1)
 
         self.set_status("Press “Install the server” to download Paper and Java.", "info")
         self.after(150, self._drain)
@@ -1252,6 +1878,19 @@ class MinecraftServerPage(BasePage):
 
     def _version(self):
         return self.version_var.get().strip()
+
+    def on_show(self):
+        if not self._versions_loaded:
+            self._versions_loaded = True
+            threading.Thread(target=self._load_versions, daemon=True).start()
+
+    def _load_versions(self):
+        try:
+            versions = be.paper_versions(lambda _line: None)
+        except Exception:
+            self._lines.put(("versions_failed", None))
+            return
+        self._lines.put(("versions", versions))
 
     def browse(self):
         initial = self._server_folder()
@@ -1266,8 +1905,12 @@ class MinecraftServerPage(BasePage):
                 self.version_var.set(found)
 
     def install(self):
+        if self._transitioning or self.server.running:
+            return
         folder = self._server_folder()
         version = self._version()
+        self._transitioning = True
+        self._set_running(False)
 
         def work(emit):
             chosen = version
@@ -1277,54 +1920,81 @@ class MinecraftServerPage(BasePage):
             be.install_paper_server(folder, chosen, emit)
             return be.detect_minecraft_version(folder) or chosen
 
-        self.run_job(work, [self.install_btn],
+        self.run_job(work, [],
                      "Installing the Minecraft server… Please wait.",
                      on_finish=self._installed, on_error=self._install_failed)
 
     def _installed(self, version):
+        self._transitioning = False
         if version:
             self.version_var.set(version)
+        self._set_running(self.server.running)
         self.set_status("The Minecraft server is installed. Press “Start the server” when you "
                         "are ready.", "ok")
 
     def _install_failed(self, exc):
+        self._transitioning = False
+        self._set_running(self.server.running)
         self.set_status(f"The Minecraft server could not be installed: {exc}", "bad")
 
     def start(self):
-        if self.server.running:
+        if self.server.running or self._transitioning:
             return
         folder = self._server_folder()
         try:
             self.server.start(folder, self._version(), self._lines.put)
         except Exception as exc:
+            self._set_running(False)
             self.set_status(f"The Minecraft server could not start: {exc}", "bad")
             return
         self._set_running(True)
         self._show_address(folder)
+        self._plugins_loaded()
         self.set_status("The Minecraft server is starting. Friends can join in a few seconds.",
                         "ok")
 
     def stop(self):
+        if self._transitioning:
+            return
         if not self.server.running:
             self._set_running(False)
             return
+        if self.tunnel.running:
+            self.stop_sharing()
         self._transitioning = True
+        self._set_running(True)
         self.set_status("Stopping the Minecraft server… Please wait.", "info")
-        Job(self, self.log, [], self.server.stop, on_finish=self._stopped).start()
+        Job(self, self.log, [], self.server.stop, on_finish=self._stopped,
+            on_error=self._stop_failed).start()
 
     def _stopped(self, _result):
         self._transitioning = False
         self._set_running(False)
+        self._plugins_loaded()
         self.set_status("The Minecraft server is stopped. Press “Start the server” to run it "
                         "again.", "info")
 
+    def _plugins_loaded(self):
+        """Tell the plugins page that the jar files in the plugins folder are no longer pending."""
+        page = self.app.pages.get("minecraft")
+        if page is not None:
+            page.clear_restart_flags()
+
+    def _stop_failed(self, exc):
+        self._transitioning = False
+        self._set_running(self.server.running)
+        self.set_status(f"The Minecraft server could not stop: {exc}", "bad")
+
     def restart(self):
+        if self._transitioning:
+            return
         if not self.server.running:
             self.start()
             return
         folder = self._server_folder()
         version = self._version()
         self._transitioning = True
+        self._set_running(True)
         self.set_status("Restarting the Minecraft server… Please wait.", "info")
 
         def work(emit):
@@ -1340,6 +2010,7 @@ class MinecraftServerPage(BasePage):
         self._set_running(running)
         if running:
             self._show_address(self._server_folder())
+            self._plugins_loaded()
             self.set_status("The Minecraft server was restarted and is running.", "ok")
         else:
             self.set_status("The Minecraft server stopped and could not start again.", "bad")
@@ -1361,6 +2032,48 @@ class MinecraftServerPage(BasePage):
         self.command_var.set("")
         self.log.append(f"> {command}")
 
+    def harden(self):
+        if self.server.running or self._transitioning:
+            self.set_status("Stop the Minecraft server first, then press “Harden server”.", "warn")
+            return
+        folder = self._server_folder()
+        try:
+            plan = be.harden_plan(folder)
+        except FileNotFoundError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        if not plan["changes"]:
+            self.set_status("Nothing to change — the server settings are already safe.", "ok")
+            return
+        if not messagebox.askyesno("Make the server safer?", self._harden_preview(plan)):
+            self.set_status("Nothing was changed.", "info")
+            return
+        self.log.clear()
+        self.run_job(lambda emit: be.apply_server_hardening(folder, plan, emit),
+                     [self.harden_btn, self.install_btn, self.start_btn],
+                     "Making the server safer… Please wait.",
+                     on_finish=self._hardened)
+
+    def _harden_preview(self, plan):
+        lines = ["These settings in server.properties will change:", ""]
+        for change in plan["changes"]:
+            now = change["now"] or "(not set)"
+            new = change["new"]
+            if change["key"] == "rcon.password":
+                new = "a new long random password"
+            lines.append(f"  {change['key']}: {now} → {new}")
+        lines += ["",
+                  "A copy of the old file is kept next to it.",
+                  "The server has to be restarted for the new settings to apply.",
+                  "",
+                  "Do it now?"]
+        return "\n".join(lines)
+
+    def _hardened(self, backup):
+        self._set_running(self.server.running)
+        self.set_status("The server is safer now. Restart the server for the new settings to "
+                        "apply.", "ok")
+
     def _show_address(self, folder):
         self._address = be.server_address(folder)
         self.address_var.set(f"Join at:  {self._address}")
@@ -1373,38 +2086,420 @@ class MinecraftServerPage(BasePage):
         self.clipboard_append(self._address)
         self.set_status("The address is copied. Paste it into a message to your friends.", "ok")
 
+    def share(self):
+        if self._sharing or self.tunnel.running:
+            return
+        if not self.server.running:
+            self.set_status("Start the Minecraft server first, then share it.", "warn")
+            return
+        port = be.server_port(self._server_folder())
+        self._sharing = True
+        self.set_status("Opening a secure sharing link… This takes a few seconds.", "info")
+        Job(self, self.log, [self.share_btn, self.unshare_btn, self.copy_link_btn,
+                             self.details_btn],
+            lambda emit: open_sharing_link(emit, self.tunnel, f"tcp://127.0.0.1:{port}",
+                                           self._lines),
+            on_finish=self._sharing_started, on_error=self._sharing_failed).start()
+
+    def _sharing_started(self, address):
+        self._sharing = False
+        if not address:
+            self._set_sharing(False)
+            self.set_status("The sharing link could not be made. See details below.", "bad")
+            return
+        self._public_url = address
+        self.clipboard_clear()
+        self.clipboard_append(address)
+        self.public_var.set(f"Your server can be reached from anywhere at:\n{address}")
+        self.public_label.grid()
+        self.public_note.grid()
+        self._set_sharing(True)
+        self.set_status("Your server has a public address now, and it is copied. "
+                        "Send it to your players.", "ok")
+        host = address.split("://")[-1].rstrip("/")
+        port = be.server_port(self._server_folder())
+        self.log.append(f"Public address: {address}")
+        self.log.append(f"Players run: cloudflared access tcp --hostname {host} "
+                        f"--url 127.0.0.1:{port} and then join 127.0.0.1:{port} in Minecraft")
+
+    def _sharing_failed(self, exc):
+        self._sharing = False
+        self.show_details(True)
+        self._set_sharing(False)
+        self.set_status(f"The sharing link could not be made: {exc}", "bad")
+
+    def stop_sharing(self):
+        self.tunnel.stop(self.log.append)
+        self._set_sharing(False)
+        self.set_status("Sharing is off. The address no longer works.", "info")
+
+    def copy_link(self):
+        if not self._public_url:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._public_url)
+        self.set_status("Public address copied. You can now paste it into a message.", "ok")
+
+    def _set_sharing(self, sharing):
+        if not sharing:
+            self._public_url = ""
+            self.public_var.set("")
+            self.public_label.grid_remove()
+            self.public_note.grid_remove()
+        active = self.server.running and not self._transitioning
+        self.share_btn.state(
+            ["!disabled"] if active and not sharing and not self._sharing else ["disabled"])
+        self.unshare_btn.state(["!disabled"] if sharing else ["disabled"])
+        self.copy_link_btn.state(["!disabled"] if sharing else ["disabled"])
+
     def close(self):
+        if self.tunnel.running:
+            self.tunnel.stop()
         if self.server.running:
             self.server.stop()
 
     def _set_running(self, running):
         self._running_ui = running
-        want_stopped = ["!disabled"] if running else ["disabled"]
-        self.start_btn.state(["disabled"] if running else ["!disabled"])
-        self.stop_btn.state(want_stopped)
-        self.restart_btn.state(want_stopped)
-        self.copy_btn.state(want_stopped)
-        self.command_entry.state(want_stopped)
-        self.send_btn.state(want_stopped)
-        self.folder_entry.state(["disabled"] if running else ["!disabled"])
-        self.browse_btn.state(["disabled"] if running else ["!disabled"])
-        self.version_entry.state(["disabled"] if running else ["!disabled"])
-        self.install_btn.state(["disabled"] if running else ["!disabled"])
-        if running:
+        busy = self._transitioning
+        active = running and not busy
+        self.start_btn.state(["disabled"] if running or busy else ["!disabled"])
+        for button in (self.stop_btn, self.restart_btn, self.copy_btn, self.send_btn):
+            button.state(["!disabled"] if active else ["disabled"])
+        self.command_entry.state(["!disabled"] if active else ["disabled"])
+        for widget in (self.folder_entry, self.browse_btn, self.version_box):
+            widget.state(["disabled"] if running or busy else ["!disabled"])
+        self.install_btn.state(["disabled"] if running or busy else ["!disabled"])
+        self.harden_btn.state(["disabled"] if running or busy else ["!disabled"])
+        self._set_sharing(self.tunnel.running)
+        if active:
             self._address_row.grid()
         else:
             self._address_row.grid_remove()
 
+    def _handle_versions(self, event):
+        kind, payload = event
+        if kind == "versions":
+            self._versions = payload
+            self.version_box.configure(values=self._versions)
+            if self._versions and not self.version_var.get().strip():
+                self.version_var.set(self._versions[0])
+            self.versions_note.set(f"{len(self._versions)} Minecraft versions available")
+        elif kind == "versions_failed":
+            self.versions_note.set("Could not load the version list — type the version yourself.")
+
     def _drain(self):
         try:
             while True:
-                self.log.append(self._lines.get_nowait())
+                item = self._lines.get_nowait()
+                if isinstance(item, tuple):
+                    self._handle_versions(item)
+                else:
+                    self.log.append(item)
         except queue.Empty:
             pass
         if self._running_ui and not self._transitioning and not self.server.running:
+            if self.tunnel.running:
+                self.tunnel.stop()
             self._set_running(False)
             self.set_status("The Minecraft server stopped.", "info")
         self.after(150, self._drain)
+
+
+class ModerationPage(BasePage):
+    """Bans, mutes, kicks, announcements and the log of what was done from this app."""
+
+    PERIODS = {
+        "Until removed": None,
+        "1 hour": 1,
+        "1 day": 24,
+        "7 days": 24 * 7,
+        "30 days": 24 * 30,
+    }
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Moderation",
+                         "See who is banned or muted, kick, ban or mute a player, announce "
+                         "something to everyone playing, and read what was done from this app.")
+        self._rows = []
+        self._busy = False
+
+        row0 = ttk.Frame(self.body)
+        row0.grid(row=0, column=0, sticky="ew")
+        ttk.Label(row0, text="Server folder:").grid(row=0, column=0)
+        self.folder_var = tk.StringVar(value=be.default_minecraft_folder())
+        self.folder_entry = ttk.Entry(row0, textvariable=self.folder_var)
+        self.folder_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.browse_btn = ttk.Button(row0, text="Choose…", command=self.browse)
+        self.browse_btn.grid(row=0, column=2)
+        row0.columnconfigure(1, weight=1)
+
+        ttk.Label(self.body, text="Bans and mutes", font=FONT_BOLD).grid(
+            row=1, column=0, sticky="w", pady=(12, 4))
+        list_frame = ttk.Frame(self.body)
+        list_frame.grid(row=2, column=0, sticky="ew")
+        self.listbox = tk.Listbox(list_frame, height=4, font=FONT_SMALL, activestyle="none",
+                                   exportselection=False)
+        list_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=list_scroll.set)
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+        list_scroll.grid(row=0, column=1, sticky="ns")
+        list_frame.columnconfigure(0, weight=1)
+        self.listbox.bind("<<ListboxSelect>>", lambda _event: self._update_buttons())
+
+        row3 = ttk.Frame(self.body)
+        row3.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self.refresh_btn = ttk.Button(row3, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=0)
+        self.lift_btn = ttk.Button(row3, text="Unban or unmute selected",
+                                    command=self.lift_selected, state="disabled")
+        self.lift_btn.grid(row=0, column=1, padx=(8, 0))
+
+        card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 12))
+        card.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        ttk.Label(card, text="Player:", style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        self.player_var = tk.StringVar(value="")
+        self.player_entry = ttk.Entry(card, textvariable=self.player_var, width=16)
+        self.player_entry.grid(row=0, column=1, sticky="w", padx=(8, 14))
+        ttk.Label(card, text="Reason:", style="Card.TLabel").grid(row=0, column=2, sticky="w")
+        self.reason_var = tk.StringVar(value="")
+        self.reason_entry = ttk.Entry(card, textvariable=self.reason_var)
+        self.reason_entry.grid(row=0, column=3, sticky="ew", padx=(8, 0))
+        card.columnconfigure(3, weight=1)
+
+        ttk.Label(card, text="For:", style="Card.TLabel").grid(row=1, column=0, sticky="w",
+                                                                 pady=(10, 0))
+        self.period_var = tk.StringVar(value="Until removed")
+        self.period_box = ttk.Combobox(card, textvariable=self.period_var, state="readonly",
+                                        width=14, values=tuple(self.PERIODS))
+        self.period_box.grid(row=1, column=1, sticky="w", padx=(8, 14), pady=(10, 0))
+        ttk.Label(card, text="(bans and mutes last until you lift them)",
+                  style="CardMuted.TLabel").grid(row=1, column=2, columnspan=2, sticky="w",
+                                                  pady=(10, 0))
+
+        buttons = ttk.Frame(card, style="CardInner.TFrame")
+        buttons.grid(row=2, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        self.kick_btn = ttk.Button(buttons, text="Kick", command=self.kick)
+        self.kick_btn.grid(row=0, column=0)
+        self.ban_btn = ttk.Button(buttons, text="Ban", command=self.ban)
+        self.ban_btn.grid(row=0, column=1, padx=(8, 0))
+        self.mute_btn = ttk.Button(buttons, text="Mute", command=self.mute)
+        self.mute_btn.grid(row=0, column=2, padx=(8, 0))
+        self.unmute_btn = ttk.Button(buttons, text="Unmute", command=self.unmute)
+        self.unmute_btn.grid(row=0, column=3, padx=(8, 0))
+
+        row5 = ttk.Frame(self.body)
+        row5.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        ttk.Label(row5, text="Message to everyone:").grid(row=0, column=0)
+        self.message_var = tk.StringVar(value="")
+        self.message_entry = ttk.Entry(row5, textvariable=self.message_var)
+        self.message_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.message_entry.bind("<Return>", lambda _event: self.broadcast())
+        self.announce_btn = ttk.Button(row5, text="Announce", style="Big.TButton",
+                                        command=self.broadcast)
+        self.announce_btn.grid(row=0, column=2)
+        row5.columnconfigure(1, weight=1)
+
+        ttk.Label(self.body, text="Action log", font=FONT_BOLD).grid(
+            row=6, column=0, sticky="w", pady=(12, 4))
+        log_frame = ttk.Frame(self.body)
+        log_frame.grid(row=7, column=0, sticky="ew")
+        self.action_log = tk.Listbox(log_frame, height=5, font=FONT_SMALL, activestyle="none",
+                                      exportselection=False)
+        log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.action_log.yview)
+        self.action_log.configure(yscrollcommand=log_scroll.set)
+        self.action_log.grid(row=0, column=0, sticky="nsew")
+        log_scroll.grid(row=0, column=1, sticky="ns")
+        log_frame.columnconfigure(0, weight=1)
+
+        self.set_status("Open this page to see who is banned or muted.", "info")
+        self.refresh()
+        self.after(10000, self._poll)
+
+    def _action_buttons(self):
+        return [self.refresh_btn, self.kick_btn, self.ban_btn, self.mute_btn,
+                self.unmute_btn, self.announce_btn]
+
+    def _server_folder(self):
+        return os.path.expanduser(self.folder_var.get().strip() or "~")
+
+    def browse(self):
+        initial = self._server_folder()
+        if not os.path.isdir(initial):
+            initial = os.path.expanduser("~")
+        chosen = filedialog.askdirectory(initialdir=initial,
+                                         title="Choose your Minecraft server folder")
+        if chosen:
+            self.folder_var.set(chosen)
+            self.refresh()
+
+    def on_show(self):
+        self.refresh()
+
+    def _poll(self):
+        if self.winfo_ismapped() and not self._busy and be.overdue_moderation():
+            self.refresh()
+        self.after(10000, self._poll)
+
+    def refresh(self):
+        if self._busy:
+            return
+        if be.overdue_moderation():
+            folder = self._server_folder()
+            self._busy = True
+            self.run_job(lambda emit: be.expire_moderation(folder, emit=emit),
+                         self._action_buttons() + [self.lift_btn],
+                         "A temporary ban or mute is over. Lifting it on the server…",
+                         on_finish=self._lifted, on_error=self._failed)
+            return
+        self._show_lists()
+        if self._rows:
+            self.set_status(f"{len(self._rows)} player(s) are banned or muted.", "info")
+        else:
+            self.set_status("Nobody is banned or muted.", "ok")
+
+    def _lifted(self, lifted):
+        self._busy = False
+        self._show_lists()
+        if lifted:
+            self.set_status("Time ran out: " + ", ".join(lifted) + ".", "ok")
+        else:
+            self.set_status("A temporary ban or mute has run out, but the Minecraft server "
+                            "is not answering, so it is still on the list.", "warn")
+
+    def _show_lists(self):
+        self._rows = be.read_moderation_list(self._server_folder())
+        self.listbox.delete(0, "end")
+        for item in self._rows:
+            word = "Banned" if item["kind"] == "ban" else "Muted"
+            ends = (f"until {be.format_time(item['until'])}" if item["until"]
+                    else "until removed")
+            line = f"{word} {item['name']} — {item['reason']} — {ends}"
+            if item["by"]:
+                line += f" — by {item['by']}"
+            self.listbox.insert("end", line)
+        self.action_log.delete(0, "end")
+        for entry in be.read_action_log():
+            self.action_log.insert("end", be.log_line(entry))
+        self._update_buttons()
+
+    def _selected_row(self):
+        selection = self.listbox.curselection()
+        if not selection or selection[0] >= len(self._rows):
+            return None
+        return self._rows[selection[0]]
+
+    def _update_buttons(self):
+        item = self._selected_row()
+        self.lift_btn.state(["disabled"] if item is None else ["!disabled"])
+        if item is None:
+            self.lift_btn.configure(text="Unban or unmute selected")
+        elif item["kind"] == "ban":
+            self.lift_btn.configure(text="Unban selected")
+        else:
+            self.lift_btn.configure(text="Unmute selected")
+
+    def _run(self, work, busy_text, done):
+        if self._busy:
+            return
+        self._busy = True
+        self.run_job(work, self._action_buttons(), busy_text,
+                     on_finish=lambda result: self._finished(done(result)),
+                     on_error=self._failed)
+
+    def _finished(self, message):
+        self._busy = False
+        self._show_lists()
+        self.set_status(message, "ok")
+
+    def _failed(self, exc):
+        self._busy = False
+        self._show_lists()
+        self.set_status(f"That did not work: {exc}", "bad")
+
+    def _player(self):
+        try:
+            return be.check_player_name(self.player_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return None
+
+    def kick(self):
+        player = self._player()
+        if not player:
+            return
+        folder, reason = self._server_folder(), self.reason_var.get().strip()
+        self._run(lambda emit: be.kick_player(folder, player, reason, emit=emit),
+                  f"Kicking {player}…",
+                  lambda _reply: f"{player} was kicked.")
+
+    def ban(self):
+        player = self._player()
+        if not player:
+            return
+        folder, reason = self._server_folder(), self.reason_var.get().strip()
+        hours = self.PERIODS.get(self.period_var.get())
+        busy = f"Banning {player}…"
+        if hours:
+            busy = f"Banning {player} for {self.period_var.get().lower()}…"
+
+        def done(until):
+            if until:
+                return f"{player} is banned until {be.format_time(until)}."
+            return f"{player} is banned until you unban them."
+
+        self._run(lambda emit: be.ban_player(folder, player, reason, hours, emit=emit),
+                  busy, done)
+
+    def mute(self):
+        player = self._player()
+        if not player:
+            return
+        folder, reason = self._server_folder(), self.reason_var.get().strip()
+        hours = self.PERIODS.get(self.period_var.get())
+        busy = f"Muting {player}…"
+        if hours:
+            busy = f"Muting {player} for {self.period_var.get().lower()}…"
+
+        def done(until):
+            if until:
+                return f"{player} is muted until {be.format_time(until)}."
+            return f"{player} is muted until you unmute them."
+
+        self._run(lambda emit: be.mute_player(folder, player, reason, hours, emit=emit),
+                  busy, done)
+
+    def unmute(self):
+        player = self._player()
+        if not player:
+            return
+        folder = self._server_folder()
+        self._run(lambda emit: be.unmute_player(folder, player, emit=emit),
+                  f"Unmuting {player}…",
+                  lambda _reply: f"{player} is no longer muted.")
+
+    def lift_selected(self):
+        item = self._selected_row()
+        if item is None:
+            return
+        folder, name = self._server_folder(), item["name"]
+        if item["kind"] == "ban":
+            self._run(lambda emit: be.pardon_player(folder, name, emit=emit),
+                      f"Unbanning {name}…",
+                      lambda _reply: f"{name} was unbanned.")
+        else:
+            self._run(lambda emit: be.unmute_player(folder, name, emit=emit),
+                      f"Unmuting {name}…",
+                      lambda _reply: f"{name} is no longer muted.")
+
+    def broadcast(self):
+        message = self.message_var.get().strip()
+        if not message:
+            self.set_status("Type the message to announce first.", "warn")
+            return
+        folder = self._server_folder()
+        self._run(lambda emit: be.broadcast(folder, message, emit=emit),
+                  "Announcing the message…",
+                  lambda _reply: "Your message was shown to everyone playing.")
 
 
 class App(tk.Tk):
@@ -1428,6 +2523,7 @@ class App(tk.Tk):
             anchor="w", padx=8, pady=(0, 16))
         nav_specs = [
             ("home", "Home"),
+            ("security", "Security checkup"),
             ("firewall", "Firewall"),
             ("antivirus", "Virus scan"),
             ("antimalware", "Spyware check"),
@@ -1435,6 +2531,7 @@ class App(tk.Tk):
             ("server", "Minecraft server"),
             ("minecraft", "Minecraft plugins"),
             ("players", "Players"),
+            ("moderation", "Moderation"),
         ]
         self.nav_buttons = {}
         for key, label in nav_specs:
@@ -1453,6 +2550,7 @@ class App(tk.Tk):
 
         self.pages = {
             "home": HomePage(self.content, self),
+            "security": SecurityPage(self.content, self),
             "firewall": FirewallPage(self.content, self),
             "antivirus": AntivirusPage(self.content, self),
             "antimalware": AntimalwarePage(self.content, self),
@@ -1460,6 +2558,7 @@ class App(tk.Tk):
             "server": MinecraftServerPage(self.content, self),
             "minecraft": MinecraftPage(self.content, self),
             "players": PlayersPage(self.content, self),
+            "moderation": ModerationPage(self.content, self),
         }
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")

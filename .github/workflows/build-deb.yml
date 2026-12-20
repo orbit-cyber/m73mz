@@ -24,9 +24,13 @@ jobs:
           import m73mz
           app = m73mz.App()
           app.update()
-          for key in ('firewall', 'antivirus', 'antimalware', 'website', 'server', 'minecraft', 'home'):
+          for key in ('security', 'firewall', 'antivirus', 'antimalware', 'website', 'server', 'minecraft', 'moderation', 'home'):
               app.show_page(key)
               app.update()
+          plugins = app.pages['minecraft']
+          plugins._changed.add('Example.jar')
+          app.pages['server']._plugins_loaded()
+          assert not plugins._changed, 'the restart flag should clear when the server starts'
           print('window ok')
           app._on_close()
           "
@@ -46,25 +50,103 @@ jobs:
           print('website server ok')
           "
 
+      - name: Test the sharing link tunnel
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, time, backend
+
+          folder = tempfile.mkdtemp()
+          fake = os.path.join(folder, 'cloudflared')
+          with open(fake, 'w') as fh:
+              fh.write('#!/bin/sh\n'
+                       'echo "INF |  https://quick-grass-moon.trycloudflare.com   |"\n'
+                       'sleep 30\n')
+          os.chmod(fake, 0o755)
+
+          backend.CLOUDFLARED_DIR = folder
+          assert backend.cloudflared_path() == fake
+          assert backend.ensure_cloudflared(print) == fake  # found, so nothing is downloaded
+
+          lines, seen = [], []
+          tunnel = backend.Tunnel()
+          assert not tunnel.running and tunnel.address == ''
+          tunnel.start('http://127.0.0.1:8000', lines.append, seen.append)
+          deadline = time.time() + 10
+          while not seen and time.time() < deadline:
+              time.sleep(0.1)
+          assert seen == ['https://quick-grass-moon.trycloudflare.com'], (seen, lines)
+          assert tunnel.address == seen[0], tunnel.address
+          assert tunnel.running
+          tunnel.stop(lines.append)
+          assert not tunnel.running
+          assert tunnel.address == ''
+          assert lines[-1] == 'Sharing stopped. The address no longer works.', lines[-1]
+          print('sharing link ok')
+          PY
+
       - name: Test the Minecraft plugin manager
         run: |
           python3 -c "
-          import tempfile, backend
-          hits = backend.modrinth_search_plugins('luckperms', '1.21.1', lambda line: None)
+          import json, os, tempfile, urllib.parse, backend
+          ignore = lambda line: None
+
+          # The version and loader filters must be ORed inside their own group, so a plugin
+          # tagged only with 'paper' (not spigot and bukkit as well) is still found.
+          seen = {}
+
+          def fake_get(url, emit):
+              seen['url'] = url
+              return {'hits': [{'project_id': 'P1', 'title': 'LuckPerms',
+                                'description': 'Permissions', 'downloads': 1234}]}
+
+          real_get = backend._modrinth_get
+          backend._modrinth_get = fake_get
+          hits = backend.modrinth_search_plugins('luck', '1.21.1', ignore)
+          params = urllib.parse.parse_qs(urllib.parse.urlparse(seen['url']).query)
+          facets = json.loads(params['facets'][0])
+          assert facets == [['project_type:plugin'], ['versions:1.21.1'],
+                            ['categories:paper', 'categories:spigot', 'categories:bukkit']], facets
+          assert hits == [{'id': 'P1', 'title': 'LuckPerms', 'description': 'Permissions',
+                           'downloads': 1234}], hits
+
+          # A release jar wins over a beta, and anything that is not a jar is ignored.
+          backend._modrinth_get = lambda url, emit: [
+              {'version_type': 'beta',
+               'files': [{'filename': 'p-beta.jar', 'url': 'https://cdn/b.jar', 'size': 10}]},
+              {'version_type': 'release',
+               'files': [{'filename': 'p.jar', 'url': 'https://cdn/p.jar', 'size': 20},
+                         {'filename': 'readme.txt', 'url': 'https://cdn/r.txt', 'size': 1}]}]
+          files = backend.modrinth_plugin_files('P1', '1.21.1', ignore)
+          assert [f['filename'] for f in files] == ['p.jar', 'p-beta.jar'], files
+          backend._modrinth_get = real_get
+
+          hits = backend.modrinth_search_plugins('luckperms', '1.21.1', ignore)
           assert hits, hits
           hit = next((h for h in hits if h['title'] == 'LuckPerms'), hits[0])
           folder = tempfile.mkdtemp()
-          name = backend.install_modrinth_plugin(hit['id'], '1.21.1', folder, lambda line: None)
+          name = backend.install_modrinth_plugin(hit['id'], '1.21.1', folder, ignore)
           assert name.endswith('.jar'), name
+          plugins_dir = os.path.join(folder, 'plugins')
+          open(os.path.join(plugins_dir, 'Manual.jar'), 'w').write('x')
+          open(os.path.join(plugins_dir, 'notes.txt'), 'w').write('x')
           items = backend.list_installed_plugins(folder)
-          assert items == [{'name': name[:-4], 'filename': name, 'enabled': True}], items
+          assert [i['filename'] for i in items] == sorted(
+              ['Manual.jar', name], key=lambda n: n.lower()), items
+          assert all(i['enabled'] for i in items), items
           off = backend.set_plugin_enabled(folder, name, False)
           assert off == name + '.disabled'
-          assert backend.list_installed_plugins(folder)[0]['enabled'] is False
+          switched_off = [i for i in backend.list_installed_plugins(folder)
+                          if i['filename'] == off]
+          assert switched_off and switched_off[0]['enabled'] is False, switched_off
           on = backend.set_plugin_enabled(folder, off, True)
           assert on == name
+          try:
+              backend.set_plugin_enabled(folder, 'notes.txt', True)
+              raise AssertionError('expected ValueError')
+          except ValueError as exc:
+              assert 'not a plugin jar' in str(exc), exc
           backend.remove_plugin(folder, on)
-          assert backend.list_installed_plugins(folder) == []
+          assert [i['filename'] for i in backend.list_installed_plugins(folder)] == ['Manual.jar']
           print('plugin manager ok, installed', name)
           "
 
@@ -136,12 +218,271 @@ jobs:
           ignore = lambda line: None
           version = backend.paper_latest_version(ignore)
           assert version, version
+          versions = backend.paper_versions(ignore)
+          assert version in versions[:5], versions[:5]
+          assert backend.default_java_major('1.21.4') == 21
+          assert backend.default_java_major('1.16.5') == 16
+          assert backend.default_java_major('26.4.1') == 25
           download = backend._paper_stable_build_url('1.21.1', ignore)
           assert download['url'].endswith('.jar'), download
           server = backend.MinecraftServer()
           assert not server.running
-          assert server.jar_path(tempfile.mkdtemp()).endswith('server.jar')
+          folder = tempfile.mkdtemp()
+          assert server.jar_path(folder).endswith('server.jar')
+          assert backend.server_address(folder).endswith(':25565')
           print('minecraft server lookup ok, newest', version)
+          "
+
+      - name: Test the server hardening
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+          try:
+              backend.harden_plan(folder)
+              raise AssertionError('expected FileNotFoundError without server.properties')
+          except FileNotFoundError as exc:
+              assert 'server.properties' in str(exc), exc
+
+          path = os.path.join(folder, 'server.properties')
+          with open(path, 'w') as fh:
+              fh.write('#Minecraft server properties\n'
+                       'level-name=world\n'
+                       'online-mode=false\n'
+                       'view-distance=12\n'
+                       'enable-rcon=true\n'
+                       'rcon.password=123\n')
+
+          plan = backend.harden_plan(folder)
+          keys = [change['key'] for change in plan['changes']]
+          for key in ('online-mode', 'white-list', 'enforce-whitelist', 'spawn-protection',
+                      'view-distance', 'max-players', 'enable-rcon', 'rcon.password'):
+              assert key in keys, (key, keys)
+          assert 'level-name' not in keys, keys
+          password = plan['password']
+          assert len(password) >= 24 and password != '123', password
+
+          backup = backend.apply_server_hardening(folder, plan, print)
+          assert os.path.isfile(backup), backup
+          assert os.path.basename(backup).startswith('server.properties.bak-'), backup
+          with open(backup) as fh:
+              assert 'online-mode=false' in fh.read()
+
+          with open(path) as fh:
+              text = fh.read()
+          assert '#Minecraft server properties' in text, text
+          assert 'level-name=world' in text, text
+          props = backend.server_properties(folder)
+          assert props['online-mode'] == 'true', props
+          assert props['white-list'] == 'true', props
+          assert props['enforce-whitelist'] == 'true', props
+          assert props['spawn-protection'] == '16', props
+          assert props['view-distance'] == '8', props
+          assert props['max-players'] == '10', props
+          assert props['enable-rcon'] == 'false', props
+          assert props['rcon.password'] == password, props
+
+          # A second look finds everything safe except the password it hands out each time.
+          again = backend.harden_plan(folder)
+          assert [change['key'] for change in again['changes']] == ['rcon.password'], again
+          print('server hardening ok')
+          PY
+
+      - name: Test the Minecraft moderation tools
+        run: |
+          python3 -c "
+          import json, os, socket, struct, tempfile, threading, time, backend
+
+          def read_packet(conn):
+              (length,) = struct.unpack('<i', conn.recv(4))
+              body = b''
+              while len(body) < length:
+                  body += conn.recv(length - len(body))
+              rid, rtype = struct.unpack('<ii', body[:8])
+              return rid, rtype, body[8:-2].decode()
+
+          def send_packet(conn, rid, rtype, text):
+              body = struct.pack('<ii', rid, rtype) + text.encode() + b'\x00\x00'
+              conn.sendall(struct.pack('<i', len(body)) + body)
+
+          commands = []
+          srv = socket.socket()
+          srv.bind(('127.0.0.1', 0))
+          srv.listen(50)
+          port = srv.getsockname()[1]
+
+          def serve():
+              while True:
+                  conn, _ = srv.accept()
+                  try:
+                      rid, rtype, text = read_packet(conn)
+                      send_packet(conn, rid, 2, '')
+                      rid, rtype, text = read_packet(conn)
+                      commands.append(text)
+                      send_packet(conn, rid, 2, 'Done')
+                  finally:
+                      conn.close()
+
+          threading.Thread(target=serve, daemon=True).start()
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+          with open(os.path.join(folder, 'server.properties'), 'w') as fh:
+              fh.write('enable-rcon=true\nrcon.port=%d\nrcon.password=secret\n' % port)
+          with open(os.path.join(folder, 'banned-players.json'), 'w') as fh:
+              json.dump([{'uuid': 'u', 'name': 'Griefer', 'created': '2026-01-01 10:00:00 +0000',
+                          'source': 'Server', 'expires': 'forever', 'reason': 'griefing'}], fh)
+
+          rows = backend.read_moderation_list(folder)
+          assert rows == [{'kind': 'ban', 'name': 'Griefer', 'reason': 'griefing',
+                           'until': None, 'by': 'Server'}], rows
+
+          backend.kick_player(folder, 'Bob', 'being rude')
+          assert commands[-1] == 'kick Bob being rude', commands
+          until = backend.ban_player(folder, 'Bob', 'spam', 2)
+          assert commands[-1] == 'ban Bob spam', commands
+          assert until and until > time.time() + 7000, until
+          backend.mute_player(folder, 'Bob', 'spam', 0.0001)
+          assert commands[-1] == 'mute Bob spam', commands
+          names = {(r['kind'], r['name']) for r in backend.read_moderation_list(folder)}
+          assert names == {('ban', 'Griefer'), ('mute', 'Bob')}, names
+          backend.ban_player(folder, 'Alex', 'afk', 0.0001)
+          time.sleep(0.6)
+          overdue = backend.overdue_moderation()
+          assert overdue == [('bans', 'Alex'), ('mutes', 'Bob')], overdue
+          lifted = backend.expire_moderation(folder)
+          assert lifted == ['unbanned Alex', 'unmuted Bob'], lifted
+          assert commands[-2:] == ['pardon Alex', 'unmute Bob'], commands
+          assert backend.overdue_moderation() == []
+
+          backend.unmute_player(folder, 'Bob')
+          backend.broadcast(folder, 'Restart in 5 minutes')
+          assert commands[-1] == 'say Restart in 5 minutes', commands
+          backend.pardon_player(folder, 'Griefer')
+          assert commands[-1] == 'pardon Griefer', commands
+          backend.rcon_player_action(folder, 'op', 'Carol')
+          assert commands[-1] == 'op Carol', commands
+
+          log = backend.read_action_log()
+          assert log[0]['action'] == 'op' and log[0]['detail'] == 'Carol', log[0]
+          assert log[0]['operator'] == backend.operator_name(), log[0]
+          actions = [entry['action'] for entry in log]
+          for action in ('kick', 'ban', 'unban', 'mute', 'unmute', 'announce', 'op'):
+              assert action in actions, (action, actions)
+          assert all(entry['time'] and entry['operator'] for entry in log), log
+          line = backend.log_line(log[0])
+          assert log[0]['operator'] in line and log[0]['time'] in line, line
+          backend.log_action('plugin', 'Installed plugin LuckPerms')
+          assert backend.read_action_log()[0]['action'] == 'plugin'
+
+          quiet = tempfile.mkdtemp()
+          try:
+              backend.pardon_player(quiet, 'Bob')
+              raise AssertionError('expected RconError')
+          except backend.RconError as exc:
+              assert 'RCON' in str(exc), exc
+          print('moderation ok')
+          "
+
+      - name: Test the security checkup
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+
+          site = tempfile.mkdtemp()
+          os.chmod(site, 0o755)
+          assert backend.folder_permissions(site) == (True, 0o755), backend.folder_permissions(site)
+          os.chmod(site, 0o777)
+          assert backend.folder_permissions(site)[1] == 0o777
+          assert backend.folder_permissions(os.path.join(site, 'missing')) == (False, None)
+
+          rules = tempfile.mktemp()
+          open(rules, 'w').write(
+              '### tuple ### allow tcp 22 0.0.0.0/0 any\n'
+              '-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n'
+              '-A ufw-user-input -p tcp -m multiport --dports 80,443 -j ACCEPT\n'
+              '-A ufw-user-input -p tcp --dport 9999 -j DROP\n')
+          backend.UFW_RULE_FILES = (rules,)
+          ports = backend.firewall_open_ports()
+          assert ports == ['22/tcp', '80/tcp', '443/tcp'], ports
+
+          defaults = tempfile.mktemp()
+          open(defaults, 'w').write('IPV6=yes\nDEFAULT_INPUT_POLICY=\"DROP\"\n')
+          backend.UFW_DEFAULTS = defaults
+          assert backend.firewall_default_policy() == 'DROP'
+
+          sshd = tempfile.mktemp()
+          open(sshd, 'w').write('# comment\nPermitRootLogin yes\nPasswordAuthentication no\n')
+          backend.SSHD_CONFIG = sshd
+          assert backend.ssh_login_settings() == (True, 'yes', 'no'), backend.ssh_login_settings()
+
+          server = tempfile.mkdtemp()
+          open(os.path.join(server, 'server.properties'), 'w').write(
+              'online-mode=false\nwhite-list=false\n')
+          settings = backend.minecraft_security_settings(server)
+          assert settings == {'online-mode': False, 'white-list': False}, settings
+          assert backend.minecraft_security_settings(tempfile.mkdtemp()) is None
+
+          assert backend.security_score([{'status': 'pass'}, {'status': 'fail'}]) == 50
+          assert backend.security_score([]) == 0
+
+          real_which = backend.shutil.which
+          backend.shutil.which = lambda name: '/usr/sbin/ufw' if name == 'ufw' else real_which(name)
+          backend.firewall_enabled = lambda: True
+          backend.pending_security_updates = lambda timeout=0: 2
+          os.chmod(site, 0o755)
+          results = backend.security_checkup(server, site)
+          keys = [r['key'] for r in results]
+          assert keys == ['firewall', 'policy', 'ports', 'site', 'minecraft', 'rcon',
+                          'ssh', 'updates'], keys
+          by_key = {r['key']: r for r in results}
+          assert by_key['firewall']['status'] == 'pass', by_key['firewall']
+          assert by_key['policy']['status'] == 'pass', by_key['policy']
+          assert by_key['ports']['status'] == 'warn', by_key['ports']
+          assert '22/tcp' in by_key['ports']['detail'], by_key['ports']
+          assert by_key['site']['status'] == 'pass', by_key['site']
+          assert by_key['minecraft']['status'] == 'fail', by_key['minecraft']
+          expected = {'label': 'Open Minecraft server', 'kind': 'page', 'page': 'server'}
+          assert by_key['minecraft']['fix'] == expected, by_key['minecraft']['fix']
+          assert by_key['rcon']['status'] == 'pass', by_key['rcon']
+          assert by_key['ssh']['status'] == 'fail', by_key['ssh']
+          assert by_key['updates']['status'] == 'fail', by_key['updates']
+          for item in results:
+              assert item['status'] in ('pass', 'warn', 'fail'), item
+              assert item['title'] and item['detail'], item
+              fix = item.get('fix')
+              if fix:
+                  assert fix['kind'] in ('page', 'command'), fix
+                  assert fix['label'], fix
+                  if fix['kind'] == 'page':
+                      assert fix['page'] in ('firewall', 'server'), fix
+          score = backend.security_score(results)
+          assert 0 <= score <= 100, score
+          print('security checkup ok, score', score)
+          "
+
+      - name: Test the hosting firewall preset
+        run: |
+          python3 -c "
+          import backend
+          steps = backend.hosting_preset_commands(8000, 25565, 25575, False)
+          args = [a for _d, a in steps]
+          assert ['default', 'deny', 'incoming'] in args, args
+          assert ['allow', '8000/tcp'] in args, args
+          assert ['allow', '25565/tcp'] in args, args
+          assert ['deny', '25575/tcp'] in args, args
+          assert ['allow', '22/tcp'] not in args, args
+          assert args[-1] == ['--force', 'enable'], args
+          with_ssh = [a for _d, a in backend.hosting_preset_commands(8000, 25565, 25575, True)]
+          assert ['allow', '22/tcp'] in with_ssh, with_ssh
+          for bad in (('x', 25565, 25575), (70000, 25565, 25575), (8000, 0, 25575)):
+              try:
+                  backend.hosting_preset_commands(*bad, False)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+          print('hosting firewall preset ok')
           "
 
       - name: Build package

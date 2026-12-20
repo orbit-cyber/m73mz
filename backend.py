@@ -5,15 +5,22 @@ password prompt and the app itself never runs as root.
 """
 from __future__ import annotations
 
+import datetime
 import functools
+import getpass
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -155,6 +162,51 @@ def firewall_delete_rule(action, port, proto, emit):
                 emit, show_status=True)
 
 
+def hosting_preset_commands(website_port, minecraft_port, rcon_port, allow_ssh):
+    """What the hosting firewall preset will do, as (description, ufw arguments) pairs."""
+    try:
+        website_port, minecraft_port, rcon_port = (
+            int(website_port), int(minecraft_port), int(rcon_port))
+    except (TypeError, ValueError):
+        raise ValueError("The website, Minecraft and RCON ports must be numbers such as 8000.")
+    for name, port in (("website", website_port), ("Minecraft server", minecraft_port),
+                       ("RCON", rcon_port)):
+        if not 1 <= port <= 65535:
+            raise ValueError(f"The {name} port must be between 1 and 65535.")
+    steps = [
+        ("Refuse incoming connections unless a rule below allows them",
+         ["default", "deny", "incoming"]),
+        (f"Allow the website on port {website_port}", ["allow", f"{website_port}/tcp"]),
+        (f"Allow the Minecraft server on port {minecraft_port}",
+         ["allow", f"{minecraft_port}/tcp"]),
+    ]
+    if allow_ssh:
+        steps.append(("Allow SSH logins on port 22", ["allow", "22/tcp"]))
+    steps.append((f"Stop other computers reaching the RCON port {rcon_port}",
+                  ["--force", "delete", "allow", f"{rcon_port}/tcp"]))
+    steps.append((f"Block the RCON port {rcon_port} from other computers",
+                  ["deny", f"{rcon_port}/tcp"]))
+    steps.append(("Turn the firewall on", ["--force", "enable"]))
+    return steps
+
+
+def apply_hosting_preset(website_port, minecraft_port, rcon_port, allow_ssh, emit):
+    """Run the preset's ufw commands with one password prompt and print the ufw status."""
+    steps = hosting_preset_commands(website_port, minecraft_port, rcon_port, allow_ssh)
+    ufw = _require("ufw", "ufw")
+    lines = ["ufw_bin=$1", "ok=0"]
+    for _description, args in steps:
+        emit("$ ufw " + " ".join(args))
+        command = '"$ufw_bin" ' + " ".join(args)
+        if args[:2] == ["--force", "delete"]:
+            lines.append(f"{command} || true")  # nothing to remove is not a failure
+        else:
+            lines.append(f"{command} || ok=1")
+    lines.append('"$ufw_bin" status verbose')
+    lines.append("exit $ok")
+    return report(emit, run(["/bin/sh", "-c", "\n".join(lines), "sh", ufw], elevated=True))
+
+
 # -------------------------------------------------------------- antivirus
 
 def clamav_version():
@@ -234,17 +286,119 @@ def lan_address():
         sock.close()
 
 
+WEBSITE_FILE = "website.json"
+WEBSITE_DEFAULTS = {"no_listings": True, "headers": True, "local_only": False, "auth": None}
+PASSWORD_ROUNDS = 210_000
+
+
+def website_config_path():
+    return os.path.join(CONFIG_DIR, WEBSITE_FILE)
+
+
+def website_settings():
+    """The Lock down options saved for the website, with sensible defaults for anything missing."""
+    try:
+        with open(website_config_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    settings = dict(WEBSITE_DEFAULTS)
+    for key in ("no_listings", "headers", "local_only"):
+        if key in data:
+            settings[key] = bool(data[key])
+    auth = data.get("auth")
+    if isinstance(auth, dict) and auth.get("username") and auth.get("hash"):
+        settings["auth"] = {"username": str(auth["username"]), "hash": str(auth["hash"])}
+    return settings
+
+
+def save_website_settings(settings):
+    """Keep the Lock down options in the user's config; the password stays a hash there."""
+    state = dict(WEBSITE_DEFAULTS)
+    for key in ("no_listings", "headers", "local_only"):
+        state[key] = bool(settings.get(key))
+    auth = settings.get("auth")
+    state["auth"] = ({"username": str(auth["username"]), "hash": str(auth["hash"])}
+                     if isinstance(auth, dict) and auth.get("username") and auth.get("hash")
+                     else None)
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = website_config_path()
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.chmod(part, stat.S_IRUSR | stat.S_IWUSR)
+    os.replace(part, path)
+    return state
+
+
+def hash_password(password, salt=None, rounds=PASSWORD_ROUNDS):
+    """A salted PBKDF2-SHA256 hash as text: pbkdf2_sha256$rounds$salt$digest."""
+    if not password:
+        raise ValueError("The password cannot be empty.")
+    salt = salt if salt is not None else os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, rounds)
+    return f"pbkdf2_sha256${rounds}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(stored, password):
+    """True when password matches the hash made by hash_password()."""
+    try:
+        algorithm, rounds, salt_hex, digest_hex = str(stored).split("$")
+        if algorithm != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"),
+                                     bytes.fromhex(salt_hex), int(rounds))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+def website_is_protected(settings=None):
+    """A password or the home-network-only option keeps people out, so the site is locked."""
+    settings = website_settings() if settings is None else settings
+    return bool(settings.get("auth")) or bool(settings.get("local_only"))
+
+
+def set_website_password(username, password):
+    """Store a name and the hash of its password; the password itself is never written."""
+    username = " ".join(str(username or "").split())
+    if not username:
+        raise ValueError("Type the user name people should enter, as well as the password.")
+    if not password:
+        raise ValueError("Type a password first.")
+    settings = website_settings()
+    settings["auth"] = {"username": username, "hash": hash_password(password)}
+    save_website_settings(settings)
+    return settings
+
+
+def clear_website_password():
+    settings = website_settings()
+    settings["auth"] = None
+    save_website_settings(settings)
+    return settings
+
+
 class WebsiteServer:
     """Serves a folder of static files over HTTP on every interface, in a daemon thread."""
 
     def __init__(self):
         self._httpd = None
+        self._host = ""
 
     @property
     def running(self):
         return self._httpd is not None
 
-    def start(self, folder, port, on_line):
+    @property
+    def host(self):
+        """The address this site listens on: the home-network address when it is locked to the
+        local network, else an empty string meaning every interface."""
+        return self._host
+
+    def start(self, folder, port, on_line, settings=None):
         if self._httpd is not None:
             raise RuntimeError("The web server is already running.")
         if not 1 <= port <= 65535:
@@ -253,14 +407,75 @@ class WebsiteServer:
         if not os.path.isdir(folder):
             os.makedirs(folder, exist_ok=True)
             on_line(f"Created folder {folder}")
+        settings = settings or website_settings()
+        auth = settings.get("auth") or {}
+        username = str(auth.get("username") or "")
+        password_hash = str(auth.get("hash") or "")
+        no_listings = bool(settings.get("no_listings"))
+        headers = bool(settings.get("headers"))
 
         class Handler(SimpleHTTPRequestHandler):
             def log_message(self, fmt, *args):
                 on_line(f"{self.address_string()} - {fmt % args}")
 
-        httpd = ThreadingHTTPServer(("", port), functools.partial(Handler, directory=folder))
+            def _may_use(self):
+                """Ask for the name and password when the site is locked with one."""
+                if not (username and password_hash):
+                    return True
+                header = self.headers.get("Authorization") or ""
+                if header.startswith("Basic "):
+                    try:
+                        given = base64.b64decode(header[6:].strip()).decode("utf-8", "replace")
+                    except (ValueError, UnicodeDecodeError):
+                        given = ""
+                    name, _, password = given.partition(":")
+                    if (hmac.compare_digest(name, username)
+                            and verify_password(password_hash, password)):
+                        return True
+                on_line(f"{self.address_string()} - wrong name or password")
+                body = b"Wrong name or password.\n"
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="My website", charset="UTF-8"')
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+                return False
+
+            def do_GET(self):
+                if self._may_use():
+                    super().do_GET()
+
+            def do_HEAD(self):
+                if self._may_use():
+                    super().do_HEAD()
+
+            def list_directory(self, path):
+                if no_listings:
+                    self.send_error(403, "Directory listing is turned off")
+                    return None
+                return super().list_directory(path)
+
+            def end_headers(self):
+                if headers:
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("X-Frame-Options", "SAMEORIGIN")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                super().end_headers()
+
+        host = lan_address() if settings.get("local_only") else ""
+        try:
+            httpd = ThreadingHTTPServer((host, port), functools.partial(Handler, directory=folder))
+        except OSError as exc:
+            if host:
+                raise RuntimeError(
+                    f"Could not accept connections only from the home network ({host}): {exc}"
+                ) from exc
+            raise
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self._httpd = httpd
+        self._host = host
         return folder
 
     def stop(self):
@@ -369,9 +584,12 @@ def default_java_major(mc_version):
 
 def _find_path_java():
     """A Java runtime we installed first, then one on PATH."""
-    bundled = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz", "java", "bin", "java")
-    if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
-        return bundled
+    java_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz", "java")
+    for root, _dirs, files in os.walk(java_dir):
+        if "java" in files and os.path.basename(root) == "bin":
+            bundled = os.path.join(root, "java")
+            if os.access(bundled, os.X_OK):
+                return bundled
     return shutil.which("java")
 
 
@@ -685,6 +903,14 @@ def modrinth_plugin_files(project_id, mc_version, emit):
     return files
 
 
+def _plugin_name(filename):
+    """The plugin's name without the .jar or .disabled endings."""
+    for ending in (".jar.disabled", ".jar"):
+        if filename.endswith(ending):
+            return filename[:-len(ending)]
+    return filename
+
+
 def _plugin_index(plugins_dir):
     """Remember which Modrinth project each installed jar came from."""
     try:
@@ -732,6 +958,7 @@ def install_modrinth_plugin(project_id, mc_version, server_folder, emit):
     index[filename] = project_id
     _save_plugin_index(plugins_dir, index)
     emit(f"Saved {os.path.join(plugins_dir, filename)}")
+    log_action("plugin", f"Installed plugin {_plugin_name(filename)}")
     return filename
 
 
@@ -782,6 +1009,8 @@ def set_plugin_enabled(server_folder, filename, enabled):
     if filename in index:
         index[new_name] = index.pop(filename)
         _save_plugin_index(plugins_dir, index)
+    log_action("plugin", f"Switched {'on' if enabled else 'off'} plugin "
+                        f"{_plugin_name(new_name)}")
     return new_name
 
 
@@ -795,6 +1024,7 @@ def remove_plugin(server_folder, filename):
     if filename in index:
         del index[filename]
         _save_plugin_index(plugins_dir, index)
+    log_action("plugin", f"Removed plugin {_plugin_name(filename)}")
 
 
 # ------------------------------------------------------ minecraft players
@@ -812,6 +1042,8 @@ PLAYER_COMMANDS = {
 }
 _REPLY_ERROR_WORDS = ("could not", "unknown", "does not exist", "not online", "no player",
                       "not found", "cannot", "invalid", "error", "unable", "offline")
+ACTION_LOG_WORDS = {"op": "op", "deop": "deop", "kick": "kick", "ban": "ban",
+                    "unban": "unban"}
 
 
 class RconError(RuntimeError):
@@ -925,6 +1157,8 @@ def rcon_player_action(server_folder, action, name, emit=None):
     reply = rcon_command(server_folder, command)
     if emit is not None:
         emit(reply or "(no reply)")
+    if action in ACTION_LOG_WORDS and not reply_looks_like_error(reply):
+        log_action(ACTION_LOG_WORDS[action], name)
     return reply
 
 
@@ -994,3 +1228,896 @@ def server_player_lists(server_folder):
 def server_address(server_folder):
     """The address friends on the same home network type into Minecraft to join."""
     return f"{lan_address()}:{server_port(server_folder)}"
+
+
+# ------------------------------------------------ making the server safer
+
+SAFE_SERVER_SETTINGS = (
+    ("online-mode", "true"),
+    ("white-list", "true"),
+    ("enforce-whitelist", "true"),
+    ("spawn-protection", "16"),
+    ("view-distance", "8"),
+    ("max-players", "10"),
+    ("enable-rcon", "false"),
+)
+SERVER_PROPERTIES_BACKUP = "server.properties.bak-{}"
+
+
+def strong_password(length=24):
+    """A long random password for RCON, made from letters, digits, - and _."""
+    return secrets.token_urlsafe(length)
+
+
+def harden_plan(server_folder):
+    """The safe values hardening would write, and the new RCON password.
+
+    Returns {"changes": [{"key", "now", "new"}, …], "password": str}; settings that already
+    have the safe value are left out, so an empty "changes" means nothing would be touched.
+    """
+    folder = os.path.expanduser(server_folder)
+    if not os.path.isfile(os.path.join(folder, "server.properties")):
+        raise FileNotFoundError(
+            "That folder has no server.properties yet. Start the server once so it writes one, "
+            "stop it, and then harden it.")
+    props = server_properties(folder)
+    password = strong_password()
+    wanted = list(SAFE_SERVER_SETTINGS) + [("rcon.password", password)]
+    changes = []
+    for key, new in wanted:
+        now = props.get(key, "")
+        if now == new:
+            continue
+        changes.append({"key": key, "now": now, "new": new})
+    return {"changes": changes, "password": password}
+
+
+def apply_server_hardening(server_folder, plan, emit=None):
+    """Write the planned values into server.properties, keeping a backup copy first.
+
+    Comments and settings hardening does not touch stay as they are. Returns the backup path.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    folder = os.path.expanduser(server_folder)
+    path = os.path.join(folder, "server.properties")
+    if not os.path.isfile(path):
+        raise FileNotFoundError("There is no server.properties in that folder.")
+    backup = os.path.join(folder, SERVER_PROPERTIES_BACKUP.format(time.strftime("%Y%m%d-%H%M%S")))
+    shutil.copy2(path, backup)
+    say(f"Kept the old settings in {backup}")
+
+    wanted = {change["key"]: change["new"] for change in plan.get("changes", [])}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key in wanted:
+            lines[index] = f"{key}={wanted.pop(key)}"
+    for key, value in wanted.items():
+        lines.append(f"{key}={value}")
+
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(part, path)
+
+    for change in plan.get("changes", []):
+        say(f"{change['key']}: {change['now'] or '(not set)'} → {change['new']}")
+    say("The new settings are saved. Restart the server for them to apply.")
+    log_action("harden", "Made the Minecraft server safer: "
+                         + ", ".join(change["key"] for change in plan.get("changes", [])))
+    return backup
+
+
+# ------------------------------------------------- sharing links (tunnels)
+
+CLOUDFLARED_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz")
+CLOUDFLARED_ASSETS = {
+    "x86_64": "cloudflared-linux-amd64",
+    "aarch64": "cloudflared-linux-arm64",
+    "armv7l": "cloudflared-linux-arm",
+    "i686": "cloudflared-linux-386",
+}
+CLOUDFLARED_DOWNLOAD = "https://github.com/cloudflare/cloudflared/releases/latest/download/{}"
+PUBLIC_ADDRESS_RE = re.compile(r"https://[A-Za-z0-9][A-Za-z0-9-]*\.trycloudflare\.com")
+
+
+def cloudflared_path():
+    """The cloudflared we downloaded before, else one on PATH, else None."""
+    downloaded = os.path.join(CLOUDFLARED_DIR, "cloudflared")
+    if os.path.isfile(downloaded) and os.access(downloaded, os.X_OK):
+        return downloaded
+    return shutil.which("cloudflared")
+
+
+def ensure_cloudflared(emit, progress=None):
+    """Download Cloudflare's cloudflared into the user's data folder when it is missing."""
+    found = cloudflared_path()
+    if found:
+        emit(f"Using cloudflared at {found}")
+        return found
+    asset = CLOUDFLARED_ASSETS.get(os.uname().machine)
+    if asset is None:
+        raise RuntimeError("There is no cloudflared download for this kind of computer. "
+                           "Install it with: sudo apt install cloudflared")
+    os.makedirs(CLOUDFLARED_DIR, exist_ok=True)
+    target = os.path.join(CLOUDFLARED_DIR, "cloudflared")
+    emit("Downloading cloudflared, the program that makes the sharing link…")
+    _download(CLOUDFLARED_DOWNLOAD.format(asset), target, emit, progress=progress)
+    os.chmod(target, 0o755)
+    emit(f"cloudflared is ready at {target}")
+    return target
+
+
+def _reap(proc):
+    """Give a stopped process a moment to quit on its own, then make sure it is gone."""
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+class Tunnel:
+    """A public Cloudflare quick tunnel in front of one local address."""
+
+    def __init__(self):
+        self._proc = None
+        self.address = ""
+
+    @property
+    def running(self):
+        return self._proc is not None and self._proc.poll() is None
+
+    def start(self, local_address, on_line, on_address):
+        """Open a tunnel to local_address; on_address gets the public address once it exists."""
+        if self.running:
+            raise RuntimeError("A sharing link is already on.")
+        binary = cloudflared_path()
+        if not binary:
+            raise RuntimeError("cloudflared is not installed yet.")
+        proc = subprocess.Popen(
+            [binary, "tunnel", "--url", local_address, "--no-autoupdate"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        self._proc = proc
+        self.address = ""
+
+        def pump():
+            try:
+                for line in proc.stdout:
+                    text = line.rstrip("\n")
+                    on_line(text)
+                    if not self.address:
+                        match = PUBLIC_ADDRESS_RE.search(text)
+                        if match:
+                            self.address = match.group(0)
+                            on_address(self.address)
+            finally:
+                proc.wait()
+
+        threading.Thread(target=pump, daemon=True).start()
+        return proc
+
+    def stop(self, on_line=None):
+        """Close the tunnel; the public address stops working straight away."""
+        proc, self._proc = self._proc, None
+        self.address = ""
+        if proc is not None and proc.poll() is None:
+            proc.terminate()  # cloudflared shuts its connections down on SIGTERM
+            threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+        if on_line is not None:
+            on_line("Sharing stopped. The address no longer works.")
+
+
+# -------------------------------------------------- minecraft moderation
+
+CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "m73mz")
+MODERATION_FILE = "moderation.json"
+ACTION_LOG_LIMIT = 300
+MODERATION_LOCK = threading.Lock()
+
+
+def operator_name():
+    """The person using the app; kept in the action log next to every change."""
+    try:
+        return getpass.getuser()
+    except Exception:
+        return "unknown"
+
+
+def format_time(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
+
+
+def _rcon(server_folder, command, emit=None, strict=False):
+    """Send one console command over RCON, showing it and the answer under Details."""
+    command = " ".join(str(command).split())
+    if emit is not None:
+        emit(f"(RCON) {command}")
+    reply = rcon_command(server_folder, command)
+    if emit is not None:
+        emit(reply or "(no reply)")
+    if strict and reply_looks_like_error(reply):
+        raise RconError(f"The server answered: {reply}")
+    return reply
+
+
+def _moderation_file():
+    return os.path.join(CONFIG_DIR, MODERATION_FILE)
+
+
+def _read_moderation():
+    try:
+        with open(_moderation_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for key in ("bans", "mutes"):
+        if not isinstance(data.get(key), dict):
+            data[key] = {}
+    if not isinstance(data.get("log"), list):
+        data["log"] = []
+    return data
+
+
+def _write_moderation(state):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = _moderation_file()
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(part, path)
+
+
+def log_action(action, detail, operator=None, when=None):
+    """Record one thing done from the app: what, by whom and when."""
+    entry = {
+        "time": format_time(when if when is not None else time.time()),
+        "action": str(action),
+        "detail": str(detail),
+        "operator": operator or operator_name(),
+    }
+    with MODERATION_LOCK:
+        state = _read_moderation()
+        state["log"].append(entry)
+        del state["log"][:-ACTION_LOG_LIMIT]
+        _write_moderation(state)
+    return entry
+
+
+def read_action_log():
+    """Everything the app has done, newest first."""
+    with MODERATION_LOCK:
+        return list(reversed(_read_moderation()["log"]))
+
+
+def log_line(entry):
+    return f"{entry['time']}  {entry['action']}: {entry['detail']}  (by {entry['operator']})"
+
+
+def _clean_text(text):
+    return " ".join(str(text or "").split())
+
+
+def _set_moderation_entry(kind, player, until, reason, operator):
+    with MODERATION_LOCK:
+        state = _read_moderation()
+        if until:
+            state[kind][player] = {"until": until, "reason": reason, "by": operator}
+        else:
+            state[kind].pop(player, None)
+        _write_moderation(state)
+
+
+def _drop_moderation_entry(kind, player):
+    with MODERATION_LOCK:
+        state = _read_moderation()
+        if state[kind].pop(player, None) is not None:
+            _write_moderation(state)
+
+
+def _parse_ban_time(text):
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if not text or text.lower() == "forever":
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.datetime.strptime(text, fmt).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def read_moderation_list(server_folder):
+    """Banned players (reason, expiry) and muted players, sorted by name."""
+    with MODERATION_LOCK:
+        state = _read_moderation()
+    rows = []
+    bans_path = os.path.join(os.path.expanduser(server_folder), "banned-players.json")
+    for entry in _read_json_list(bans_path):
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        until = _parse_ban_time(entry.get("expires"))
+        if until is None:
+            stored = state["bans"].get(name) or {}
+            until = stored.get("until") or None
+        rows.append({
+            "kind": "ban",
+            "name": name,
+            "reason": _clean_text(entry.get("reason")) or "No reason given",
+            "until": until,
+            "by": _clean_text(entry.get("source")),
+        })
+    for name, stored in state["mutes"].items():
+        rows.append({
+            "kind": "mute",
+            "name": name,
+            "reason": _clean_text(stored.get("reason")) or "No reason given",
+            "until": stored.get("until") or None,
+            "by": _clean_text(stored.get("by")),
+        })
+    rows.sort(key=lambda item: (item["kind"], item["name"].lower()))
+    return rows
+
+
+def kick_player(server_folder, player, reason="", operator=None, emit=None):
+    player = check_player_name(player)
+    reason = _clean_text(reason)
+    command = f"kick {player}" + (f" {reason}" if reason else "")
+    reply = _rcon(server_folder, command, emit, strict=True)
+    log_action("kick", f"{player}" + (f" — {reason}" if reason else ""), operator)
+    return reply
+
+
+def ban_player(server_folder, player, reason="", hours=None, operator=None, emit=None):
+    """Ban a player, temporarily when hours is given. Returns when the ban ends, or None."""
+    player = check_player_name(player)
+    reason = _clean_text(reason)
+    operator = operator or operator_name()
+    command = f"ban {player}" + (f" {reason}" if reason else "")
+    _rcon(server_folder, command, emit, strict=True)
+    until = time.time() + float(hours) * 3600 if hours else None
+    _set_moderation_entry("bans", player, until, reason, operator)
+    detail = f"{player}" + (f" — {reason}" if reason else "")
+    detail += f" (until {format_time(until)})" if until else " (until unbanned)"
+    log_action("ban", detail, operator)
+    return until
+
+
+def pardon_player(server_folder, player, operator=None, emit=None):
+    player = check_player_name(player)
+    reply = _rcon(server_folder, f"pardon {player}", emit, strict=True)
+    _drop_moderation_entry("bans", player)
+    log_action("unban", player, operator)
+    return reply
+
+
+def mute_player(server_folder, player, reason="", hours=None, operator=None, emit=None):
+    """Mute a player, temporarily when hours is given. Returns when the mute ends, or None."""
+    player = check_player_name(player)
+    reason = _clean_text(reason)
+    operator = operator or operator_name()
+    command = f"mute {player}" + (f" {reason}" if reason else "")
+    _rcon(server_folder, command, emit)
+    until = time.time() + float(hours) * 3600 if hours else None
+    _set_moderation_entry("mutes", player, until, reason, operator)
+    detail = f"{player}" + (f" — {reason}" if reason else "")
+    detail += f" (until {format_time(until)})" if until else " (until unmuted)"
+    log_action("mute", detail, operator)
+    return until
+
+
+def unmute_player(server_folder, player, operator=None, emit=None):
+    player = check_player_name(player)
+    reply = _rcon(server_folder, f"unmute {player}", emit)
+    _drop_moderation_entry("mutes", player)
+    log_action("unmute", player, operator)
+    return reply
+
+
+def broadcast(server_folder, message, operator=None, emit=None):
+    """Show a message to everyone on the server."""
+    message = _clean_text(message)
+    if not message:
+        raise ValueError("Type the message to announce.")
+    reply = _rcon(server_folder, f"say {message}", emit)
+    log_action("announce", message, operator)
+    return reply
+
+
+def overdue_moderation():
+    """Temporary bans and mutes whose time is up, as (kind, name) pairs."""
+    with MODERATION_LOCK:
+        state = _read_moderation()
+    now = time.time()
+    return [
+        (kind, name)
+        for kind in ("bans", "mutes")
+        for name, entry in sorted(state[kind].items())
+        if entry.get("until") and entry["until"] <= now
+    ]
+
+
+def expire_moderation(server_folder, operator=None, emit=None):
+    """Lift temporary bans and mutes whose time is up. Returns what was lifted."""
+    lifted = []
+    for kind, name in overdue_moderation():
+        if kind == "bans":
+            command, action, word = f"pardon {name}", "unban", "unbanned"
+        else:
+            command, action, word = f"unmute {name}", "unmute", "unmuted"
+        try:
+            _rcon(server_folder, command, emit)
+        except RconError:
+            if emit is not None:
+                emit(f"Could not run “{command}”: the server is not answering.")
+            continue
+        _drop_moderation_entry(kind, name)
+        log_action(action, f"{name} — time ran out", operator)
+        lifted.append(f"{word} {name}")
+    return lifted
+
+
+# ------------------------------------------------------- security checkup
+
+PASS = "pass"
+WARN = "warn"
+FAIL = "fail"
+UFW_DEFAULTS = "/etc/default/ufw"
+UFW_RULE_FILES = ("/etc/ufw/user.rules", "/etc/ufw/user6.rules")
+SSHD_CONFIG = "/etc/ssh/sshd_config"
+UPDATE_TIMEOUT = 180
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _config_values(path):
+    """KEY="value" pairs from a shell-style config file."""
+    values = {}
+    for line in _read_text(path).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def firewall_default_policy():
+    """DEFAULT_INPUT_POLICY from /etc/default/ufw: DROP, ACCEPT, REJECT or None."""
+    return _config_values(UFW_DEFAULTS).get("DEFAULT_INPUT_POLICY")
+
+
+def firewall_open_ports():
+    """Ports ufw lets in from the network, as sorted 'port/proto' strings."""
+    found = set()
+    for path in UFW_RULE_FILES:
+        for line in _read_text(path).splitlines():
+            line = line.strip()
+            if not line.startswith("-A ufw-user-input") or "-j ACCEPT" not in line:
+                continue
+            match = re.search(r"-p (\w+)", line)
+            proto = match.group(1) if match else "any"
+            match = re.search(r"--dport (\d+)", line)
+            if match:
+                ports = [match.group(1)]
+            else:
+                match = re.search(r"--dports ([\d,]+)", line)
+                ports = match.group(1).split(",") if match else []
+            for port in ports:
+                found.add(f"{port}/{proto}")
+    return sorted(found, key=lambda item: (int(item.split("/")[0]), item))
+
+
+def folder_permissions(path):
+    """(exists, mode) for a folder; mode is None when the folder is not there."""
+    try:
+        return True, stat.S_IMODE(os.stat(os.path.expanduser(path)).st_mode)
+    except OSError:
+        return False, None
+
+
+def ssh_login_settings():
+    """(installed, permit_root_login, password_authentication) from sshd_config."""
+    if not has_tool("sshd") and not os.path.exists(SSHD_CONFIG):
+        return False, None, None
+    values = {}
+    for line in _read_text(SSHD_CONFIG).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.replace("=", " ").split()
+        if len(parts) >= 2 and parts[0].lower() in ("permitrootlogin", "passwordauthentication"):
+            values[parts[0].lower()] = parts[1].lower()
+    return (True,
+            values.get("permitrootlogin", "prohibit-password"),
+            values.get("passwordauthentication", "yes"))
+
+
+def minecraft_security_settings(server_folder):
+    """online-mode and white-list for a server folder, or None when there is no server there."""
+    if not server_folder:
+        return None
+    folder = os.path.expanduser(server_folder)
+    if not os.path.isfile(os.path.join(folder, "server.properties")):
+        return None
+    props = server_properties(folder)
+    return {
+        "online-mode": props.get("online-mode", "true").strip().lower() == "true",
+        "white-list": props.get("white-list", "false").strip().lower() == "true",
+    }
+
+
+def pending_security_updates(timeout=UPDATE_TIMEOUT):
+    """How many Debian security updates are waiting, or None when it cannot be told."""
+    apt_get = shutil.which("apt-get")
+    if not apt_get:
+        return None
+    try:
+        proc = run([apt_get, "-s", "-o", "Debug::NoLocking=1", "upgrade"], timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return sum(1 for line in proc.stdout.splitlines()
+               if line.startswith("Inst ") and "security" in line.lower())
+
+
+def _check(key, title, status, detail, fix=None):
+    return {"key": key, "title": title, "status": status, "detail": detail, "fix": fix}
+
+
+def _page_fix(label, page):
+    return {"label": label, "kind": "page", "page": page}
+
+
+def _command_fix(label, commands):
+    return {"label": label, "kind": "command", "commands": [list(c) for c in commands]}
+
+
+def run_fix_commands(commands, emit=None):
+    """Run each fix command as root, showing its output; returns the last exit code."""
+    say = emit if emit is not None else (lambda _line: None)
+    code = 0
+    for command in commands:
+        say("$ " + " ".join(command))
+        proc = run(list(command), elevated=True, timeout=1800)
+        code = report(say, proc)
+        if code != 0:
+            return code
+    return code
+
+
+def security_checkup(server_folder=None, site_folder=None, emit=None):
+    """Run every hardening check and return one result dict per item."""
+    def say(line):
+        if emit is not None:
+            emit(line)
+
+    results = []
+
+    say("Checking the firewall…")
+    ufw = shutil.which("ufw")
+    enabled = firewall_enabled() if ufw else None
+    if not ufw:
+        results.append(_check(
+            "firewall", "Firewall", FAIL,
+            "The firewall program (ufw) is not installed, so nothing is blocking "
+            "connections from the network.",
+            _command_fix("Install the firewall", [["apt-get", "install", "-y", "ufw"]])))
+    elif enabled is False:
+        results.append(_check(
+            "firewall", "Firewall", FAIL,
+            "The firewall is switched off, so everything on this computer is reachable.",
+            _command_fix("Turn the firewall on", [["ufw", "--force", "enable"]])))
+    elif enabled is None:
+        results.append(_check(
+            "firewall", "Firewall", WARN,
+            "The firewall is installed but its state could not be read."))
+    else:
+        results.append(_check("firewall", "Firewall", PASS, "The firewall is on."))
+
+    say("Checking the default incoming policy…")
+    policy = firewall_default_policy()
+    if policy is None:
+        results.append(_check(
+            "policy", "Default incoming policy", WARN,
+            "The default policy could not be read from /etc/default/ufw."))
+    elif policy.upper() in ("DROP", "REJECT"):
+        results.append(_check(
+            "policy", "Default incoming policy", PASS,
+            "Incoming connections are refused unless a rule allows them."))
+    else:
+        results.append(_check(
+            "policy", "Default incoming policy", FAIL,
+            f"The default is {policy}, so anything may connect from the network.",
+            _command_fix("Refuse by default", [["ufw", "default", "deny", "incoming"]])))
+
+    say("Checking which ports are open…")
+    ports = firewall_open_ports()
+    if not ufw or enabled is False:
+        results.append(_check(
+            "ports", "Ports open to the network", FAIL,
+            "With no firewall running, every port on this computer is reachable from the network.",
+            _page_fix("Open Firewall", "firewall")))
+    elif not ports:
+        results.append(_check(
+            "ports", "Ports open to the network", PASS,
+            "No port accepts connections from the network."))
+    else:
+        shown = ", ".join(ports[:8]) + (" …" if len(ports) > 8 else "")
+        results.append(_check(
+            "ports", "Ports open to the network", WARN,
+            f"These ports accept connections: {shown}. Remove any you do not need.",
+            _page_fix("Open Firewall", "firewall")))
+
+    say("Checking the website folder…")
+    folder = os.path.expanduser(site_folder or default_site_folder())
+    exists, mode = folder_permissions(folder)
+    if not exists:
+        results.append(_check(
+            "site", "Website folder permissions", PASS,
+            "There is no website folder yet, so there is nothing to protect."))
+    elif mode & 0o002:
+        results.append(_check(
+            "site", "Website folder permissions", FAIL,
+            f"Anyone on this computer can change the web pages in {folder}.",
+            _command_fix("Make the folder private", [["chmod", "go-w", folder]])))
+    elif mode & 0o020:
+        results.append(_check(
+            "site", "Website folder permissions", WARN,
+            f"Other people with an account here can change the web pages in {folder}.",
+            _command_fix("Make the folder private", [["chmod", "go-w", folder]])))
+    else:
+        results.append(_check(
+            "site", "Website folder permissions", PASS,
+            f"Only you can change the web pages in {folder}."))
+
+    say("Checking the Minecraft server…")
+    settings = minecraft_security_settings(server_folder)
+    rcon_enabled, rcon_port, rcon_password = (False, 0, "")
+    if server_folder:
+        rcon_enabled, rcon_port, rcon_password = rcon_settings(server_folder)
+    if settings is None:
+        results.append(_check(
+            "minecraft", "Minecraft server settings", PASS,
+            "There is no Minecraft server folder to check."))
+        results.append(_check(
+            "rcon", "Minecraft RCON", PASS, "There is no Minecraft server to check."))
+    else:
+        problems = []
+        status = PASS
+        if not settings["online-mode"]:
+            problems.append("online-mode is off, so players are not checked with Mojang and "
+                            "anyone can join under any name")
+            status = FAIL
+        if not settings["white-list"]:
+            problems.append("the whitelist is off, so anyone who can reach the server may join")
+            status = WARN if status == PASS else status
+        if problems:
+            results.append(_check(
+                "minecraft", "Minecraft server settings", status,
+                "In server.properties, " + "; ".join(problems) + ".",
+                _page_fix("Open Minecraft server", "server")))
+        else:
+            results.append(_check(
+                "minecraft", "Minecraft server settings", PASS,
+                "Online mode and the whitelist are both on."))
+
+        say("Checking RCON…")
+        if not rcon_enabled:
+            results.append(_check(
+                "rcon", "Minecraft RCON", PASS,
+                "RCON is switched off, so the server cannot be controlled from the network."))
+        elif not rcon_password:
+            results.append(_check(
+                "rcon", "Minecraft RCON", WARN,
+                "RCON is on with no password in server.properties.",
+                _page_fix("Open Minecraft server", "server")))
+        elif enabled is not True or f"{rcon_port}/tcp" in ports or f"{rcon_port}/udp" in ports:
+            results.append(_check(
+                "rcon", "Minecraft RCON", FAIL,
+                f"RCON on port {rcon_port} can be reached from the network; whoever finds the "
+                "password can control the server.",
+                _command_fix("Block RCON from outside", [[
+                    "/bin/sh", "-c",
+                    f"ufw --force delete allow {rcon_port}/tcp || true; "
+                    f"ufw deny {rcon_port}/tcp"]])))
+        else:
+            results.append(_check(
+                "rcon", "Minecraft RCON", PASS,
+                f"RCON is on, but the firewall does not let anyone outside reach port "
+                f"{rcon_port}."))
+
+    say("Checking remote login (SSH)…")
+    installed, permit_root, password_auth = ssh_login_settings()
+    if not installed:
+        results.append(_check(
+            "ssh", "Remote login (SSH)", PASS,
+            "Remote login is not installed, so nobody can log in from the network."))
+    else:
+        problems = []
+        status = PASS
+        if permit_root == "yes":
+            problems.append("PermitRootLogin is yes, so the root account can log in from the network")
+            status = FAIL
+        elif permit_root not in ("no", "prohibit-password"):
+            problems.append(f"PermitRootLogin is {permit_root}")
+            status = WARN
+        if password_auth == "yes":
+            problems.append("PasswordAuthentication is yes, so a guessed password is enough")
+            status = WARN if status == PASS else status
+        if problems:
+            results.append(_check(
+                "ssh", "Remote login (SSH)", status,
+                "In /etc/ssh/sshd_config, " + "; ".join(problems) + "."))
+        else:
+            results.append(_check(
+                "ssh", "Remote login (SSH)", PASS,
+                "Root cannot log in over the network and passwords are not accepted."))
+
+    say("Checking for Debian security updates (this can take a moment)…")
+    updates = pending_security_updates()
+    if updates is None:
+        results.append(_check(
+            "updates", "Debian security updates", WARN,
+            "The list of updates could not be read."))
+    elif updates == 0:
+        results.append(_check(
+            "updates", "Debian security updates", PASS,
+            "No security updates are waiting."))
+    else:
+        word = "update" if updates == 1 else "updates"
+        results.append(_check(
+            "updates", "Debian security updates", FAIL,
+            f"{updates} security {word} {'is' if updates == 1 else 'are'} waiting to be installed.",
+            _command_fix("Install the updates", [[
+                "/bin/sh", "-c",
+                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade"]])))
+
+    say("Checkup finished.")
+    return results
+
+
+def security_score(results):
+    """0–100: a pass counts fully, a warning half, a failure nothing."""
+    if not results:
+        return 0
+    weights = {PASS: 1.0, WARN: 0.5, FAIL: 0.0}
+    total = sum(weights.get(item["status"], 0.0) for item in results)
+    return int(round(100 * total / len(results)))
+
+
+# ------------------------------------------------------- file integrity
+
+INTEGRITY_FILE = "integrity.json"
+INTEGRITY_LIMIT = 20000
+
+
+def integrity_file():
+    return os.path.join(CONFIG_DIR, INTEGRITY_FILE)
+
+
+def file_checksums(folder, emit=None):
+    """{path inside the folder: sha256} for every regular file under it."""
+    folder = os.path.abspath(os.path.expanduser(folder))
+    found = {}
+    for root, dirs, names in os.walk(folder):
+        dirs.sort()
+        for name in sorted(names):
+            path = os.path.join(root, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            digest = hashlib.sha256()
+            try:
+                with open(path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        digest.update(chunk)
+            except OSError:
+                continue
+            found[os.path.relpath(path, folder).replace(os.sep, "/")] = digest.hexdigest()
+            if len(found) >= INTEGRITY_LIMIT:
+                if emit is not None:
+                    emit(f"Stopped after {INTEGRITY_LIMIT} files in {folder}: "
+                         "the folder is very large.")
+                return found
+    return found
+
+
+def read_integrity_baseline():
+    """The saved trusted copy: {'made': str, 'folders': {path: {name: hash}}}, or None."""
+    try:
+        with open(integrity_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("folders"), dict):
+        return None
+    if not isinstance(data.get("made"), str):
+        data["made"] = ""
+    return data
+
+
+def integrity_summary():
+    """(made, folders, files) for the saved trusted copy, or None when there is none."""
+    data = read_integrity_baseline()
+    if data is None:
+        return None
+    folders = [entry for entry in data["folders"].values() if isinstance(entry, dict)]
+    return data["made"], len(folders), sum(len(entry) for entry in folders)
+
+
+def build_integrity_baseline(folders, emit=None):
+    """Remember the current checksums of the files in these folders as the trusted state."""
+    say = emit if emit is not None else (lambda _line: None)
+    state = {"made": format_time(time.time()), "folders": {}}
+    for folder in folders:
+        path = os.path.abspath(os.path.expanduser(folder))
+        if not os.path.isdir(path):
+            say(f"Skipping {path}: there is no such folder.")
+            continue
+        say(f"Reading the files in {path}…")
+        state["folders"][path] = file_checksums(path, say)
+        say(f"{len(state['folders'][path])} files recorded in {path}")
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = integrity_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(part, integrity_file())
+    say(f"Saved the trusted copy of {len(state['folders'])} folder(s).")
+    return state
+
+
+def integrity_changes(folders, emit=None):
+    """Compare these folders with the saved trusted copy.
+
+    Returns one dict per difference: {'folder': path, 'path': name, 'kind': added|removed|changed}.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    baseline = read_integrity_baseline()
+    if baseline is None:
+        raise RuntimeError("There is no trusted copy of the files yet. Press “Remember how the "
+                           "files are now” first.")
+    changes = []
+    for folder in folders:
+        path = os.path.abspath(os.path.expanduser(folder))
+        recorded = baseline["folders"].get(path)
+        if recorded is None:
+            say(f"No trusted copy for {path} yet; press “Remember how the files are now”.")
+            continue
+        if not os.path.isdir(path):
+            say(f"{path} is gone.")
+            continue
+        say(f"Checking the files in {path}…")
+        current = file_checksums(path, say)
+        for name in sorted(set(current) - set(recorded)):
+            changes.append({"folder": path, "path": name, "kind": "added"})
+        for name in sorted(set(recorded) - set(current)):
+            changes.append({"folder": path, "path": name, "kind": "removed"})
+        for name in sorted(set(current) & set(recorded)):
+            if current[name] != recorded[name]:
+                changes.append({"folder": path, "path": name, "kind": "changed"})
+    say(f"{len(changes)} differences from the trusted copy.")
+    return changes
+
