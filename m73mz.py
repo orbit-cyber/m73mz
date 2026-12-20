@@ -56,11 +56,11 @@ PADLOCK = (
     "..#....#..",
     "..#....#..",
     ".########.",
-    ".########.",
-    ".##.##.###",
-    ".##.##.###",
-    ".########.",
     "##########",
+    "####..####",
+    "###....###",
+    "##########",
+    ".########.",
 )
 
 
@@ -307,82 +307,137 @@ class BasePage(ttk.Frame):
 
 
 class HomePage(ttk.Frame):
-    """Friendly dashboard with a big status banner and four big cards."""
+    """Friendly dashboard: how protected this computer is, and a button for every job."""
 
     def __init__(self, master, app):
-        super().__init__(master, padding=(28, 24))
+        super().__init__(master, padding=(34, 26, 34, 22))
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
 
-        ttk.Label(self, text="Your computer", font=HEADING_FONT).grid(row=0, column=0, sticky="w")
-        ttk.Label(self, text="Simple buttons to keep this computer safe.",
-                  style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 16))
+        ttk.Label(self, text="Your computer", style="Heading.TLabel").grid(row=0, column=0,
+                                                                          sticky="w")
+        ttk.Label(self, text="Everything this app can do, with a button for each job.",
+                  style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 18))
 
-        self.banner = tk.Label(self, text="", font=("DejaVu Sans", 16, "bold"), anchor="w",
-                               justify="left", padx=22, pady=18, wraplength=560,
-                               bg="#e8edf3", fg=TEXT)
-        self.banner.grid(row=2, column=0, sticky="ew")
+        hero = tk.Frame(self, bg=CARD_BG, highlightthickness=1, highlightbackground=BORDER)
+        hero.grid(row=2, column=0, sticky="ew")
+        hero.columnconfigure(0, weight=1)
+        inner = tk.Frame(hero, bg=CARD_BG)
+        inner.grid(row=0, column=0, sticky="ew", padx=26, pady=22)
+        inner.columnconfigure(0, weight=1)
+
+        self.pill = tk.Label(inner, text="Checking this computer…", font=FONT_TINY,
+                             bg=STATUS_COLORS["info"][0], fg=STATUS_COLORS["info"][1],
+                             padx=12, pady=5)
+        self.pill.grid(row=0, column=0, sticky="w")
+        self.banner = tk.Label(inner, text="", font=("DejaVu Sans", 18, "bold"), bg=CARD_BG,
+                               fg=TEXT, anchor="w", justify="left", wraplength=760)
+        self.banner.grid(row=1, column=0, sticky="w", pady=(12, 6))
+        self.note = tk.Label(inner, text="", font=FONT, bg=CARD_BG, fg=MUTED, anchor="w",
+                             justify="left", wraplength=760)
+        self.note.grid(row=2, column=0, sticky="w")
+
+        actions = tk.Frame(inner, bg=CARD_BG)
+        actions.grid(row=3, column=0, sticky="w", pady=(18, 0))
+        self.firewall_btn = ttk.Button(actions, text="Open firewall", style="Primary.TButton",
+                                       command=self.open_firewall)
+        self.firewall_btn.grid(row=0, column=0)
+        ttk.Button(actions, text="Check this computer", style="Big.TButton",
+                   command=lambda: self.app.show_page("security")).grid(row=0, column=1,
+                                                                        padx=(10, 0))
+        ttk.Button(actions, text="Refresh", command=self.refresh).grid(row=0, column=2,
+                                                                      padx=(10, 0))
 
         tiles = ttk.Frame(self)
-        tiles.grid(row=3, column=0, sticky="nsew", pady=(20, 0))
-        tiles.columnconfigure(0, weight=1, uniform="tile")
-        tiles.columnconfigure(1, weight=1, uniform="tile")
+        tiles.grid(row=3, column=0, sticky="nsew", pady=(18, 0))
+        for column in (0, 1, 2):
+            tiles.columnconfigure(column, weight=1, uniform="tile")
         tiles.rowconfigure(0, weight=1)
         tiles.rowconfigure(1, weight=1)
 
         self.firewall_badge = self._card(
             tiles, 0, 0, "Firewall",
-            "Stops strangers on the internet from getting into your computer.",
+            "Stops strangers on the internet from getting into this computer.",
             "Open firewall", "firewall")
         self.virus_badge = self._card(
             tiles, 0, 1, "Virus scan",
             "Looks through your files for viruses and moves harmful ones somewhere safe.",
             "Open virus scan", "antivirus")
         self.spyware_badge = self._card(
-            tiles, 1, 0, "Spyware check",
+            tiles, 0, 2, "Spyware check",
             "Looks for secret programs that watch what you do.",
             "Open spyware check", "antimalware")
         self.website_badge = self._card(
-            tiles, 1, 1, "My website",
+            tiles, 1, 0, "My website",
             "Shows a folder of web pages to phones and computers at home.",
             "Open my website", "website")
+        self.server_badge = self._card(
+            tiles, 1, 1, "Minecraft server",
+            "Runs your own Minecraft server and shows the address friends join at.",
+            "Open Minecraft server", "server")
+        self.security_badge = self._card(
+            tiles, 1, 2, "Security checkup",
+            "Checks the protections on this computer, scores them and fixes what it can.",
+            "Open security checkup", "security")
 
     def _card(self, parent, row, col, title, description, button_text, page_key):
-        card = ttk.Frame(parent, style="Card.TFrame", padding=20)
+        card = ttk.Frame(parent, style="Card.TFrame", padding=18)
         card.grid(row=row, column=col, sticky="nsew",
-                  padx=(0 if col == 0 else 8, 0), pady=(0, 12))
+                  padx=(0, 12) if col < 2 else (0, 0), pady=(0, 12))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text=title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        badge = tk.Label(card, text="", font=("DejaVu Sans", 10, "bold"), padx=10, pady=4)
+        badge = tk.Label(card, text="", font=FONT_TINY, padx=10, pady=4)
         badge.grid(row=0, column=1, sticky="e")
-        ttk.Label(card, text=description, style="CardMuted.TLabel", wraplength=250,
-                  justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 16))
+        ttk.Label(card, text=description, style="CardMuted.TLabel", wraplength=210,
+                  justify="left").grid(row=1, column=0, columnspan=2, sticky="nw",
+                                       pady=(10, 14))
         card.rowconfigure(2, weight=1)
         ttk.Button(card, text=button_text, style="Big.TButton",
                    command=lambda k=page_key: self.app.show_page(k)).grid(
-            row=2, column=0, columnspan=2, sticky="sw")
+            row=2, column=0, columnspan=2, sticky="w")
         return badge
 
     def _set_badge(self, badge, text, kind):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         badge.configure(text=text, bg=bg, fg=fg)
 
+    def _set_pill(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.pill.configure(text=text, bg=bg, fg=fg)
+
+    def open_firewall(self):
+        """Open the firewall page; if the firewall is not on yet, turn it on from here."""
+        self.app.show_page("firewall")
+        if be.firewall_enabled() is not True:
+            self.app.pages["firewall"].turn_on()
+
     def refresh(self):
         fw = be.firewall_enabled()
         if fw is True:
-            self.banner.configure(text="Your firewall is ON. Your computer is protected.",
-                                  bg="#e6f4ea", fg=GREEN)
+            self._set_pill("Protected", "ok")
+            self.banner.configure(text="Your firewall is ON")
+            self.note.configure(
+                text="Strangers on the internet cannot connect to this computer. Open the "
+                     "firewall page to change which programs may be reached.")
             self._set_badge(self.firewall_badge, "On", "ok")
+            self.firewall_btn.configure(text="Open firewall")
         elif fw is False:
-            self.banner.configure(
-                text="Your firewall is OFF. Open “Firewall” and press “Turn firewall on”.",
-                bg="#fdecea", fg=RED)
+            self._set_pill("Needs attention", "bad")
+            self.banner.configure(text="Your firewall is OFF")
+            self.note.configure(
+                text="With the firewall off, anything on the network can reach this computer. "
+                     "One button turns it on.")
             self._set_badge(self.firewall_badge, "Off", "bad")
+            self.firewall_btn.configure(text="Turn the firewall on")
         else:
-            self.banner.configure(text="Welcome! Choose a button below to get started.",
-                                  bg="#e8edf3", fg=TEXT)
+            self._set_pill("Not checked yet", "info")
+            self.banner.configure(text="Let's keep this computer safe")
+            self.note.configure(
+                text="Choose a button below — each one does a job and tells you the result in "
+                     "plain words.")
             self._set_badge(self.firewall_badge, "Unknown", "info")
+            self.firewall_btn.configure(text="Open firewall")
 
         virus = self.app.findings.get("virus")
         if virus == "clean":
@@ -404,6 +459,20 @@ class HomePage(ttk.Frame):
             self._set_badge(self.website_badge, "Running", "ok")
         else:
             self._set_badge(self.website_badge, "Stopped", "info")
+
+        server_page = self.app.pages.get("server")
+        server_running = bool(server_page is not None and server_page.server.running)
+        self._set_badge(self.server_badge, "Running" if server_running else "Stopped",
+                        "ok" if server_running else "info")
+
+        security_page = self.app.pages.get("security")
+        results = getattr(security_page, "_results", None) if security_page is not None else None
+        if results:
+            score = be.security_score(results)
+            kind = "ok" if score >= 85 else ("warn" if score >= 60 else "bad")
+            self._set_badge(self.security_badge, f"{score} / 100", kind)
+        else:
+            self._set_badge(self.security_badge, "Not checked", "info")
 
     def on_show(self):
         self.refresh()
@@ -476,18 +545,19 @@ class FirewallPage(BasePage):
     def refresh(self):
         state = be.firewall_enabled()
         if state is True:
-            self.badge.configure(text="Firewall is ON", bg="#e6f4ea", fg=GREEN)
+            self.badge.configure(text="Firewall is ON", bg=STATUS_COLORS["ok"][0], fg=GREEN)
             self.on_btn.state(["disabled"])
             self.off_btn.state(["!disabled"])
             self.set_status("Your firewall is on. Your computer is protected.", "ok")
         elif state is False:
-            self.badge.configure(text="Firewall is OFF", bg="#fdecea", fg=RED)
+            self.badge.configure(text="Firewall is OFF", bg=STATUS_COLORS["bad"][0], fg=RED)
             self.on_btn.state(["!disabled"])
             self.off_btn.state(["disabled"])
             self.set_status("Your firewall is off. Press “Turn firewall on” to protect this computer.",
                             "bad")
         else:
-            self.badge.configure(text="Status unknown", bg="#e8edf3", fg="#425466")
+            self.badge.configure(text="Status unknown", bg=STATUS_COLORS["info"][0],
+                                 fg=STATUS_COLORS["info"][1])
             self.on_btn.state(["!disabled"])
             self.off_btn.state(["!disabled"])
             self.set_status("Press “Turn firewall on” to protect this computer.", "info")
@@ -625,6 +695,7 @@ class SecurityPage(BasePage):
         self.body.rowconfigure(1, weight=1)
         self._results = []
         self._ssh_choice = False
+        self._intrusion = None
 
         top = ttk.Frame(self.body)
         top.grid(row=0, column=0, sticky="ew")
@@ -632,8 +703,9 @@ class SecurityPage(BasePage):
                                     command=self.check)
         self.check_btn.grid(row=0, column=0)
         self.score_var = tk.StringVar(value="Not checked yet")
-        self.score_label = tk.Label(top, textvariable=self.score_var, font=("DejaVu Sans", 15, "bold"),
-                                    padx=18, pady=10, bg="#e8edf3", fg=TEXT)
+        self.score_label = tk.Label(top, textvariable=self.score_var, font=FONT_BOLD,
+                                    padx=18, pady=10, bg=STATUS_COLORS["info"][0], fg=TEXT,
+                                    highlightthickness=1, highlightbackground=BORDER)
         self.score_label.grid(row=0, column=1, padx=(16, 0), sticky="w")
 
         self.scroll = ScrollArea(self.body)
@@ -644,12 +716,13 @@ class SecurityPage(BasePage):
     def on_show(self):
         self._update_preview()
         self._update_integrity_summary()
+        self._refresh_intrusion_view()
 
     def _preset_ports(self):
         try:
             website_page = self.app.pages["website"]
             server_page = self.app.pages["server"]
-        except KeyError:
+        except (KeyError, AttributeError):
             raise ValueError("The website and Minecraft server pages are not ready yet.")
         text = website_page.port_var.get().strip() or "8000"
         try:
@@ -690,7 +763,7 @@ class SecurityPage(BasePage):
 
     def _build_integrity(self):
         card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
-        card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        card.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text="File integrity check", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w")
@@ -741,15 +814,25 @@ class SecurityPage(BasePage):
         folders = []
         for folder in (site, server):
             path = os.path.abspath(os.path.expanduser(folder))
-            if path not in folders:
+            if os.path.isdir(path) and path not in folders:
                 folders.append(path)
         return folders
 
     def _integrity_buttons(self):
         return [self.baseline_btn, self.verify_btn, self.accept_btn, self.check_btn]
 
-    def remember_files(self):
+    def _integrity_ready(self):
         folders = self._integrity_folders()
+        if not folders:
+            self.set_status("There is no folder to check yet. Choose your website folder or "
+                            "your Minecraft server folder first.", "warn")
+            return None
+        return folders
+
+    def remember_files(self):
+        folders = self._integrity_ready()
+        if folders is None:
+            return
         self._clear_changes()
         self.run_job(lambda emit: be.build_integrity_baseline(folders, emit),
                      self._integrity_buttons(),
@@ -758,6 +841,7 @@ class SecurityPage(BasePage):
 
     def _remembered(self, _state):
         self._update_integrity_summary()
+        self.accept_btn.state(["disabled"])
         self.set_status("Saved. From now on “Check for changes” compares your files with "
                         "this.", "ok")
 
@@ -770,7 +854,13 @@ class SecurityPage(BasePage):
         self.remember_files()
 
     def verify_files(self):
-        folders = self._integrity_folders()
+        folders = self._integrity_ready()
+        if folders is None:
+            return
+        if be.integrity_summary() is None:
+            self.set_status("Press “Remember how the files are now” first, so there is "
+                            "something to compare with.", "warn")
+            return
         self.run_job(lambda emit: be.integrity_changes(folders, emit),
                      self._integrity_buttons(),
                      "Comparing your files with what was remembered… Please wait.",
@@ -787,9 +877,10 @@ class SecurityPage(BasePage):
         if not changes:
             self.set_status("No changes: every file is exactly as it was remembered.", "ok")
             return
+        home = os.path.expanduser("~")
         for change in changes:
             self.changes.insert("", "end", tags=("warn",), values=(
-                os.path.basename(change["folder"]),
+                change["folder"].replace(home, "~"),
                 change["path"],
                 {"added": "Added", "removed": "Removed",
                  "changed": "Changed"}.get(change["kind"], change["kind"])))
@@ -846,6 +937,283 @@ class SecurityPage(BasePage):
             self.set_status("Some of the firewall rules could not be added. See details below.",
                             "bad")
 
+    def _build_intrusion(self):
+        card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="Intrusion blocking", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(card, style="CardMuted.TLabel", wraplength=540, justify="left",
+                  text="Watches the SSH login and the visits to your website, and blocks a "
+                       "computer that keeps trying names and passwords that are wrong.").grid(
+            row=1, column=0, sticky="w", pady=(4, 8))
+
+        top = ttk.Frame(card, style="CardInner.TFrame")
+        top.grid(row=2, column=0, sticky="w")
+        self.intrusion_btn = ttk.Button(top, text="Look at intrusion blocking",
+                                        command=self.check_intrusion)
+        self.intrusion_btn.grid(row=0, column=0)
+        self.install_btn = ttk.Button(top, text="Install intrusion blocking",
+                                      command=self.install_intrusion, state="disabled")
+        self.install_btn.grid(row=0, column=1, padx=(10, 0))
+
+        self.jails_var = tk.StringVar(value="")
+        ttk.Label(card, textvariable=self.jails_var, style="CardMuted.TLabel",
+                  wraplength=540, justify="left").grid(row=3, column=0, sticky="w", pady=(10, 6))
+
+        self.jails = ttk.Treeview(card, columns=("jail", "state", "banned", "failed"),
+                                  show="headings", height=2, selectmode="browse")
+        for column, heading, width in (("jail", "What is watched", 250),
+                                       ("state", "State", 70),
+                                       ("banned", "Blocked now", 100),
+                                       ("failed", "Wrong tries", 100)):
+            self.jails.heading(column, text=heading)
+            self.jails.column(column, width=width, anchor="w")
+        self.jails.grid(row=4, column=0, sticky="ew")
+        self.jails.bind("<<TreeviewSelect>>", lambda _event: self._update_intrusion_buttons())
+
+        jail_buttons = ttk.Frame(card, style="CardInner.TFrame")
+        jail_buttons.grid(row=5, column=0, sticky="w", pady=(8, 0))
+        self.enable_jail_btn = ttk.Button(jail_buttons, text="Turn the chosen one on",
+                                          command=lambda: self.toggle_jail(True), state="disabled")
+        self.enable_jail_btn.grid(row=0, column=0)
+        self.disable_jail_btn = ttk.Button(jail_buttons, text="Turn the chosen one off",
+                                           command=lambda: self.toggle_jail(False),
+                                           state="disabled")
+        self.disable_jail_btn.grid(row=0, column=1, padx=(8, 0))
+
+        ttk.Label(card, text="Blocked computers", style="RowTitle.TLabel").grid(
+            row=6, column=0, sticky="w", pady=(12, 4))
+        self.bans = ttk.Treeview(card, columns=("jail", "ip", "until"), show="headings",
+                                 height=4, selectmode="browse")
+        for column, heading, width in (("jail", "What it tried", 220),
+                                       ("ip", "Address", 180),
+                                       ("until", "Blocked until", 160)):
+            self.bans.heading(column, text=heading)
+            self.bans.column(column, width=width, anchor="w")
+        self.bans.grid(row=7, column=0, sticky="ew")
+        self.bans.bind("<<TreeviewSelect>>", lambda _event: self._update_intrusion_buttons())
+
+        manual = ttk.Frame(card, style="CardInner.TFrame")
+        manual.grid(row=8, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(manual, text="Address to block or let in:", style="Card.TLabel").grid(
+            row=0, column=0)
+        self.ip_var = tk.StringVar(value="")
+        ttk.Entry(manual, textvariable=self.ip_var, width=20).grid(row=0, column=1, padx=(8, 8))
+        self.ban_ip_btn = ttk.Button(manual, text="Block it", command=self.ban_ip)
+        self.ban_ip_btn.grid(row=0, column=2)
+        self.unban_ip_btn = ttk.Button(manual, text="Let it in", command=self.unban_ip)
+        self.unban_ip_btn.grid(row=0, column=3, padx=(8, 0))
+        self.unban_btn = ttk.Button(manual, text="Let the chosen one in",
+                                    command=self.unban_selected, state="disabled")
+        self.unban_btn.grid(row=0, column=4, padx=(8, 0))
+        manual.columnconfigure(5, weight=1)
+
+        self._refresh_intrusion_view()
+
+    def _intrusion_buttons(self):
+        return [self.intrusion_btn, self.install_btn, self.enable_jail_btn,
+                self.disable_jail_btn, self.ban_ip_btn, self.unban_ip_btn, self.unban_btn]
+
+    def _chosen_jail(self):
+        selection = self.jails.selection()
+        return selection[0] if selection else None
+
+    def _chosen_ban(self):
+        selection = self.bans.selection()
+        if not selection:
+            return None
+        jail, _sep, ip = selection[0].partition("|")
+        return jail, ip
+
+    def _update_intrusion_buttons(self):
+        chosen = self._chosen_jail()
+        self.enable_jail_btn.state(["!disabled"] if chosen else ["disabled"])
+        self.disable_jail_btn.state(["!disabled"] if chosen else ["disabled"])
+        self.unban_btn.state(["!disabled"] if self._chosen_ban() else ["disabled"])
+
+    def _refresh_intrusion_view(self, report=None):
+        """Fill the two lists from the last report, or from the saved jail settings."""
+        if report is not None:
+            self._intrusion = report
+        installed = be.has_tool("fail2ban-client")
+        self.install_btn.state(["disabled"] if installed else ["!disabled"])
+        flags = be.intrusion_jail_flags()
+        jails = (self._intrusion or {}).get("jails") or {}
+        labels = dict(be.INTRUSION_JAILS)
+
+        for item in self.jails.get_children():
+            self.jails.delete(item)
+        for item in self.bans.get_children():
+            self.bans.delete(item)
+        blocked = 0
+        for name, label in be.INTRUSION_JAILS:
+            info = jails.get(name) or {"enabled": flags.get(name, False), "banned": [],
+                                       "failed": None}
+            bans = info.get("banned") or []
+            blocked += len(bans)
+            self.jails.insert("", "end", iid=name, values=(
+                label, "on" if info.get("enabled") else "off", len(bans),
+                info.get("failed") if info.get("failed") is not None else "—"))
+            for ban in bans:
+                until = be.format_time(ban["until"]) if ban.get("until") else "no end time"
+                self.bans.insert("", "end", iid="{}|{}".format(name, ban["ip"]),
+                                 values=(label, ban["ip"], until))
+
+        if not installed:
+            self.jails_var.set("Not installed yet. Press “Install intrusion blocking” and this "
+                               "computer will start blocking computers that keep trying.")
+        elif self._intrusion is None:
+            on = [labels[name] for name, _label in be.INTRUSION_JAILS if flags.get(name)]
+            self.jails_var.set(
+                "Installed. Watching: {}.".format(", ".join(on)) if on else
+                "Installed, but nothing is being watched yet. Press “Look at intrusion "
+                "blocking”.")
+        elif not self._intrusion.get("running"):
+            self.jails_var.set("Installed but not running. Restart this computer, then press "
+                               "“Look at intrusion blocking” again.")
+        else:
+            watching = sum(1 for name, _label in be.INTRUSION_JAILS
+                           if (jails.get(name) or {}).get("enabled"))
+            self.jails_var.set("Running. Watching {} of {} · {} blocked right now.".format(
+                watching, len(be.INTRUSION_JAILS), blocked))
+        self._update_intrusion_buttons()
+
+    def check_intrusion(self):
+        if not be.has_tool("fail2ban-client"):
+            self.set_status("Intrusion blocking is not installed yet. Press “Install intrusion "
+                            "blocking”, or install it with: sudo apt install fail2ban", "warn")
+            self._refresh_intrusion_view()
+            return
+        self.run_job(
+            be.fail2ban_report, self._intrusion_buttons(),
+            "Looking at what intrusion blocking is doing… Please enter your password if asked.",
+            on_finish=self._intrusion_checked,
+            on_error=lambda exc: self._jail_failed(exc))
+
+    def _intrusion_checked(self, report):
+        self._refresh_intrusion_view(report)
+        if not report.get("running"):
+            self.set_status("Intrusion blocking is installed but not running. Restart this "
+                            "computer, then look again.", "warn")
+            return
+        blocked = sum(len(info.get("banned") or []) for info in report["jails"].values())
+        if blocked:
+            word = "address" if blocked == 1 else "addresses"
+            self.set_status("Intrusion blocking is on and is blocking {} {} right now.".format(
+                blocked, word), "ok")
+        else:
+            self.set_status("Intrusion blocking is on. Nothing is blocked right now.", "ok")
+
+    def install_intrusion(self):
+        self.run_job(
+            be.install_intrusion_blocking, self._intrusion_buttons(),
+            "Installing intrusion blocking… Please enter your password if asked. This can "
+            "take a minute.",
+            on_finish=self._intrusion_installed)
+
+    def _intrusion_installed(self, code):
+        self._intrusion = None
+        self._refresh_intrusion_view()
+        if code == 0:
+            self.set_status("Intrusion blocking is installed and watching SSH and your website.",
+                            "ok")
+        else:
+            self.set_status("Intrusion blocking could not be installed. See details below.",
+                            "bad")
+            self.show_details(True)
+
+    def toggle_jail(self, enabled):
+        name = self._chosen_jail()
+        if name is None:
+            return
+        flags = be.intrusion_jail_flags()
+        for jail, info in ((self._intrusion or {}).get("jails") or {}).items():
+            if jail in flags:
+                flags[jail] = bool(info.get("enabled"))
+        flags[name] = enabled
+        label = dict(be.INTRUSION_JAILS).get(name, name)
+        self.run_job(
+            lambda emit: be.write_intrusion_settings(flags, emit),
+            self._intrusion_buttons(),
+            "Turning the {} watcher {}… Please enter your password if asked.".format(
+                label, "on" if enabled else "off"),
+            on_finish=lambda code: self._jail_toggled(code, name, enabled),
+            on_error=lambda exc: self._jail_failed(exc))
+
+    def _jail_toggled(self, code, name, enabled):
+        label = dict(be.INTRUSION_JAILS).get(name, name)
+        if code == 0:
+            jails = (self._intrusion or {}).get("jails") or {}
+            if name in jails:
+                jails[name]["enabled"] = enabled
+            self._refresh_intrusion_view()
+            self.set_status("The {} watcher is now {}.".format(label, "on" if enabled else "off"),
+                            "ok")
+        else:
+            self._refresh_intrusion_view()
+            self.set_status("The {} watcher could not be changed. See details below.".format(
+                label), "bad")
+            self.show_details(True)
+
+    def _jail_failed(self, exc):
+        self._refresh_intrusion_view()
+        self.set_status(str(exc), "bad")
+
+    def ban_ip(self):
+        jail = self._chosen_jail() or be.INTRUSION_JAILS[0][0]
+        label = dict(be.INTRUSION_JAILS).get(jail, jail)
+        try:
+            ip = be.check_ip(self.ip_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        self.run_job(
+            lambda emit: be.fail2ban_ban(ip, jail, emit), self._intrusion_buttons(),
+            "Blocking {} for {}… Please enter your password if asked.".format(ip, label),
+            on_finish=lambda result: self._blocked(result, ip, jail, True),
+            on_error=lambda exc: self._jail_failed(exc))
+
+    def unban_ip(self):
+        jail = self._chosen_jail() or be.INTRUSION_JAILS[0][0]
+        try:
+            ip = be.check_ip(self.ip_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        self._unblock(jail, ip)
+
+    def unban_selected(self):
+        chosen = self._chosen_ban()
+        if chosen is None:
+            return
+        self._unblock(*chosen)
+
+    def _unblock(self, jail, ip):
+        label = dict(be.INTRUSION_JAILS).get(jail, jail)
+        self.run_job(
+            lambda emit: be.fail2ban_unban(ip, jail, emit), self._intrusion_buttons(),
+            "Letting {} in again… Please enter your password if asked.".format(ip),
+            on_finish=lambda result: self._blocked(result, ip, jail, False),
+            on_error=lambda exc: self._jail_failed(exc))
+
+    def _blocked(self, result, ip, jail, blocking):
+        code, text = result if isinstance(result, tuple) else (1, str(result))
+        label = dict(be.INTRUSION_JAILS).get(jail, jail)
+        if code == 0 and not blocking and self._intrusion:
+            info = (self._intrusion.get("jails") or {}).get(jail)
+            if info is not None:
+                info["banned"] = [ban for ban in info.get("banned") or []
+                                  if ban.get("ip") != ip]
+        self._refresh_intrusion_view()
+        if code == 0:
+            self.ip_var.set("")
+            self.set_status("{} is {} for {}.".format(
+                ip, "blocked" if blocking else "let in again", label), "ok")
+            return
+        last = (text or "").splitlines()[-1:] or ["no answer"]
+        self.set_status("fail2ban said: {}".format(last[0]), "warn")
+
     def _folders(self):
         site = self.app.pages["website"].folder_var.get().strip() or be.default_site_folder()
         server = self.app.pages["server"]._server_folder()
@@ -882,13 +1250,14 @@ class SecurityPage(BasePage):
     def _render(self):
         self.scroll.clear()
         self._build_preset()
+        self._build_intrusion()
         self._build_integrity()
         if not self._results:
             ttk.Label(self.scroll.inner, text="Nothing has been checked yet.").grid(
-                row=2, column=0, sticky="w")
+                row=3, column=0, sticky="w")
             self.scroll.bind_wheel()
             return
-        for index, item in enumerate(self._results, 2):
+        for index, item in enumerate(self._results, 3):
             self._add_row(index, item)
         self.scroll.bind_wheel()
 
@@ -1052,6 +1421,8 @@ class WebsitePage(BasePage):
                          "on your home network.")
         self.server = be.WebsiteServer()
         self.tunnel = be.Tunnel()
+        self.settings = be.website_settings()
+        self._active_settings = None
         self._lines = queue.Queue()
         self._network_url = ""
         self._public_url = ""
@@ -1113,13 +1484,62 @@ class WebsitePage(BasePage):
 
         self.public_var = tk.StringVar(value="")
         self.public_label = tk.Label(
-            self.body, textvariable=self.public_var, font=("DejaVu Sans", 13, "bold"),
-            bg="#e6f4ea", fg=GREEN, anchor="w", justify="left", padx=18, pady=14,
+            self.body, textvariable=self.public_var, font=FONT_BOLD,
+            bg=STATUS_COLORS["ok"][0], fg=GREEN, anchor="w", justify="left", padx=18, pady=14,
             wraplength=580)
         self.public_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
 
-        self.set_status("Your website is stopped.", "info")
+        lock_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
+        lock_card.grid(row=6, column=0, sticky="ew", pady=(16, 0))
+        lock_card.columnconfigure(0, weight=1)
+        ttk.Label(lock_card, text="Lock down", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.lock_var = tk.StringVar(value="")
+        ttk.Label(lock_card, textvariable=self.lock_var, style="CardMuted.TLabel",
+                  wraplength=780, justify="left").grid(row=1, column=0, sticky="w", pady=(2, 8))
+
+        self.no_listings_var = tk.BooleanVar(value=self.settings["no_listings"])
+        self.headers_var = tk.BooleanVar(value=self.settings["headers"])
+        self.local_only_var = tk.BooleanVar(value=self.settings["local_only"])
+        for offset, (var, text) in enumerate((
+                (self.no_listings_var,
+                 "Turn off directory listings — nobody can browse the list of files in a folder"),
+                (self.headers_var, "Add browser security headers to every page"),
+                (self.local_only_var,
+                 "Only accept connections from my home network, not from the internet"))):
+            ttk.Checkbutton(lock_card, text=text, variable=var, style="Card.TCheckbutton",
+                            command=self._save_lock_options).grid(
+                row=2 + offset, column=0, sticky="w")
+
+        password_row = ttk.Frame(lock_card, style="CardInner.TFrame")
+        password_row.grid(row=5, column=0, sticky="w", pady=(12, 0))
+        ttk.Label(password_row, text="Name:", style="Card.TLabel").grid(row=0, column=0)
+        self.user_var = tk.StringVar(value=(self.settings.get("auth") or {}).get("username", ""))
+        ttk.Entry(password_row, textvariable=self.user_var, width=16).grid(
+            row=0, column=1, padx=(8, 14))
+        ttk.Label(password_row, text="Password:", style="Card.TLabel").grid(row=0, column=2)
+        self.password_var = tk.StringVar(value="")
+        self.password_entry = ttk.Entry(password_row, textvariable=self.password_var, width=18,
+                                        show="•")
+        self.password_entry.grid(row=0, column=3, padx=(8, 14))
+        self.password_entry.bind("<Return>", lambda _event: self.set_password())
+        self.set_password_btn = ttk.Button(password_row, text="Set password",
+                                           command=self.set_password)
+        self.set_password_btn.grid(row=0, column=4)
+        self.clear_password_btn = ttk.Button(password_row, text="Remove password",
+                                             command=self.clear_password)
+        self.clear_password_btn.grid(row=0, column=5, padx=(8, 0))
+
+        ttk.Label(lock_card,
+                  text="These options apply the next time you press “Start showing my website”. "
+                       "A password is only private over a secure (https) link, so use “Share on "
+                       "the internet” as well once the site leaves your home network.",
+                  style="CardMuted.TLabel", wraplength=780, justify="left").grid(
+            row=6, column=0, sticky="w", pady=(10, 0))
+
+        self._refresh_lock_summary()
+        self._show_stopped_status()
         self.after(150, self._drain)
 
     def browse(self):
@@ -1139,39 +1559,136 @@ class WebsitePage(BasePage):
         except ValueError:
             self.set_status("Please type a port number such as 8000.", "bad")
             return
+        self.settings = be.website_settings()
         try:
-            folder = self.server.start(folder, port, self._lines.put)
+            folder = self.server.start(folder, port, self._lines.put, settings=self.settings)
         except Exception as exc:
             self.set_status(f"The website could not be started: {exc}", "bad")
             return
         self._set_running(True)
-        local = f"http://localhost:{port}/"
+        self._active_settings = self.settings
+        local = f"http://{self._site_host()}:{port}/"
         self._network_url = f"http://{be.lan_address()}:{port}/"
-        self.address_var.set(f"On this computer, open:\n{local}\n\n"
-                             f"On other devices at home, open:\n{self._network_url}")
+        if self.settings.get("local_only"):
+            self.address_var.set(f"Open your website at:\n{self._network_url}\n\n"
+                                 "It only answers on your home network.")
+        else:
+            self.address_var.set(f"On this computer, open:\n{local}\n\n"
+                                 f"On other devices at home, open:\n{self._network_url}")
         self.address_label.grid()
-        self.set_status(f"Your website is running! Showing the folder {folder}", "ok")
+        if be.website_is_protected(self.settings):
+            self.set_status(f"Your website is running. {self._lock_summary()}", "ok", lock=True)
+        else:
+            self.set_status(f"Your website is running! Showing the folder {folder}", "ok")
         self.log.append(f"Serving {folder} on port {port}")
         self.log.append(f"Local address: {local}")
         self.log.append(f"Network address: {self._network_url}")
+        for part in self._lock_doors() + self._lock_extras():
+            self.log.append(f"Lock down: {part}")
         self.app.findings["website"] = "on"
 
     def stop(self):
         if self.tunnel.running:
             self.stop_sharing()
         self.server.stop()
+        self._active_settings = None
         self._set_running(False)
         self.address_label.grid_remove()
         self._network_url = ""
-        self.set_status("Your website is stopped.", "info")
+        self._show_stopped_status()
         self.log.append("Website stopped.")
         self.app.findings["website"] = "off"
+
+    def _site_host(self):
+        """Where the site answers: the home-network address when it is locked to the network."""
+        return self.server.host or "localhost"
+
+    def _served_settings(self):
+        """The options the running site was started with; the saved ones while it is stopped."""
+        return self._active_settings if self.server.running else self.settings
+
+    def _show_stopped_status(self):
+        if be.website_is_protected(self.settings):
+            self.set_status("Your website is stopped. Lock down is on, so it is locked when you "
+                            "start it.", "info", lock=True)
+        else:
+            self.set_status("Your website is stopped.", "info")
+
+    def _lock_doors(self):
+        """What actually keeps people out: a password, and the home-network-only option."""
+        parts = []
+        auth = self.settings.get("auth") or {}
+        if auth.get("username"):
+            parts.append(f"the name “{auth['username']}” and its password are asked for")
+        if self.settings.get("local_only"):
+            parts.append("only this home network can open it")
+        return parts
+
+    def _lock_extras(self):
+        """The quieter options: they change how pages are served, they do not keep people out."""
+        parts = []
+        if self.settings.get("no_listings"):
+            parts.append("file lists are hidden")
+        if self.settings.get("headers"):
+            parts.append("browser security headers are added")
+        return parts
+
+    def _lock_summary(self):
+        doors = self._lock_doors()
+        if doors:
+            text = "Locked: " + "; ".join(doors) + "."
+        else:
+            text = ("Not locked: anyone who can reach this computer can open your website. "
+                    "Set a name and password, or tick the home-network box.")
+        extras = self._lock_extras()
+        if extras:
+            text += " " + "; ".join(extras).capitalize() + "."
+        return text
+
+    def _refresh_lock_summary(self):
+        self.lock_var.set(self._lock_summary())
+        self.clear_password_btn.state(
+            ["!disabled"] if self.settings.get("auth") else ["disabled"])
+
+    def _lock_changed_status(self, message):
+        self.set_status(message, "info", lock=be.website_is_protected(self._served_settings()))
+
+    def _save_lock_options(self):
+        self.settings["no_listings"] = self.no_listings_var.get()
+        self.settings["headers"] = self.headers_var.get()
+        self.settings["local_only"] = self.local_only_var.get()
+        self.settings = be.save_website_settings(self.settings)
+        self._refresh_lock_summary()
+        if self.server.running:
+            self._lock_changed_status("Lock down is saved. It applies the next time you press "
+                                      "“Start showing my website”.")
+        else:
+            self._lock_changed_status("Lock down is saved. Press “Start showing my website” to "
+                                      "use it.")
+
+    def set_password(self):
+        try:
+            self.settings = be.set_website_password(self.user_var.get(), self.password_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        self.password_var.set("")
+        self.user_var.set(self.settings["auth"]["username"])
+        self._refresh_lock_summary()
+        self._lock_changed_status(f"Saved. The site asks for the name “{self.user_var.get()}” "
+                                  "and that password the next time you start it.")
+
+    def clear_password(self):
+        self.settings = be.clear_website_password()
+        self.password_var.set("")
+        self._refresh_lock_summary()
+        self._lock_changed_status("The password is removed. Your website no longer asks for it.")
 
     def open_browser(self):
         if not self.server.running:
             self.set_status("Start the website first.", "bad")
             return
-        webbrowser.open(f"http://localhost:{self.port_var.get().strip()}/")
+        webbrowser.open(f"http://{self._site_host()}:{self.port_var.get().strip()}/")
 
     def copy_address(self):
         if not self._network_url:
@@ -1187,7 +1704,7 @@ class WebsitePage(BasePage):
             self.set_status("Start your website first, then share it.", "warn")
             return
         port = self.port_var.get().strip()
-        local = f"http://127.0.0.1:{port}/"
+        local = f"http://{self._site_host()}:{port}/"
         self._sharing = True
         self.set_status("Opening a secure sharing link… This takes a few seconds.", "info")
         Job(self, self.log, [self.share_btn, self.unshare_btn, self.copy_link_btn,
@@ -1244,6 +1761,7 @@ class WebsitePage(BasePage):
             self.tunnel.stop()
         if self.server.running:
             self.server.stop()
+        self._active_settings = None
 
     def _set_running(self, running):
         self.start_btn.state(["disabled"] if running else ["!disabled"])
@@ -1846,14 +2364,15 @@ class MinecraftServerPage(BasePage):
 
         self.public_var = tk.StringVar(value="")
         self.public_label = tk.Label(
-            self.body, textvariable=self.public_var, font=FONT_BOLD, bg="#e6f4ea", fg=GREEN,
+            self.body, textvariable=self.public_var, font=FONT_BOLD,
+            bg=STATUS_COLORS["ok"][0], fg=GREEN,
             anchor="w", justify="left", padx=16, pady=12, wraplength=620)
         self.public_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
         self.public_note = ttk.Label(
             self.body, style="Muted.TLabel", wraplength=680, justify="left",
             text="Your Minecraft server needs a small free helper on each player's computer "
-                 "to use this address; the line for them to run is under Show details.")
+                 "to use this address; the line for them to run is under the technical details.")
         self.public_note.grid(row=7, column=0, sticky="w", pady=(4, 0))
         self.public_note.grid_remove()
 
@@ -2048,7 +2567,6 @@ class MinecraftServerPage(BasePage):
         if not messagebox.askyesno("Make the server safer?", self._harden_preview(plan)):
             self.set_status("Nothing was changed.", "info")
             return
-        self.log.clear()
         self.run_job(lambda emit: be.apply_server_hardening(folder, plan, emit),
                      [self.harden_btn, self.install_btn, self.start_btn],
                      "Making the server safer… Please wait.",
@@ -2502,12 +3020,267 @@ class ModerationPage(BasePage):
                   lambda _reply: "Your message was shown to everyone playing.")
 
 
+class NavItem(tk.Frame):
+    """One row of the sidebar: a marker bar and a label that answers the mouse."""
+
+    def __init__(self, master, text, command):
+        super().__init__(master, bg=SIDEBAR_BG, cursor="hand2")
+        self.command = command
+        self.active = False
+        self.mark = tk.Frame(self, bg=SIDEBAR_BG, width=4)
+        self.mark.pack(side="left", fill="y")
+        self.label = tk.Label(self, text=text, font=FONT, bg=SIDEBAR_BG, fg=SIDEBAR_TEXT,
+                              anchor="w", padx=16, pady=9)
+        self.label.pack(side="left", fill="x", expand=True)
+        for widget in (self, self.mark, self.label):
+            widget.bind("<Button-1>", self._clicked)
+            widget.bind("<Enter>", self._entered)
+            widget.bind("<Leave>", self._left)
+
+    def _clicked(self, _event):
+        self.command()
+
+    def _entered(self, _event):
+        if not self.active:
+            self._paint(SIDEBAR_HOVER, "#ffffff")
+
+    def _left(self, _event):
+        if not self.active:
+            self._paint(SIDEBAR_BG, SIDEBAR_TEXT)
+
+    def _paint(self, bg, fg):
+        self.configure(bg=bg)
+        self.mark.configure(bg=bg)
+        self.label.configure(bg=bg, fg=fg)
+
+    def set_active(self, active):
+        self.active = bool(active)
+        if self.active:
+            self._paint(SIDEBAR_ACTIVE, "#ffffff")
+            self.mark.configure(bg=SIDEBAR_MARK)
+            self.label.configure(font=FONT_BOLD)
+        else:
+            self._paint(SIDEBAR_BG, SIDEBAR_TEXT)
+            self.label.configure(font=FONT)
+
+
+class BackupsPage(BasePage):
+    """One button to save the website and the Minecraft world, and to put one back."""
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Backups",
+                         "Save your website and your Minecraft world in one file, and put one "
+                         "back if something goes wrong.")
+        self._rows = []
+        self._busy = False
+
+        card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
+        card.grid(row=0, column=0, sticky="ew")
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="Make a backup", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.folders_var = tk.StringVar(value="")
+        ttk.Label(card, textvariable=self.folders_var, style="CardMuted.TLabel",
+                  wraplength=780, justify="left").grid(row=1, column=0, sticky="w", pady=(2, 10))
+        back_row = ttk.Frame(card, style="CardInner.TFrame")
+        back_row.grid(row=2, column=0, sticky="w")
+        self.backup_btn = ttk.Button(back_row, text="Back up now", style="Primary.TButton",
+                                     command=self.make_backup)
+        self.backup_btn.grid(row=0, column=0)
+        ttk.Label(back_row, text=f"(the {be.BACKUP_KEEP} newest are kept, in ~/Backups)",
+                  style="CardMuted.TLabel").grid(row=0, column=1, padx=(12, 0))
+
+        ttk.Label(self.body, text="Saved backups", font=FONT_BOLD).grid(
+            row=1, column=0, sticky="w", pady=(16, 4))
+        self.backups = ttk.Treeview(self.body, columns=("date", "size", "file"),
+                                    show="headings", height=6, selectmode="browse")
+        for column, heading, width in (("date", "When", 190), ("size", "Size", 110),
+                                       ("file", "File", 360)):
+            self.backups.heading(column, text=heading)
+            self.backups.column(column, width=width)
+        self.backups.grid(row=2, column=0, sticky="nsew")
+        self.backups.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
+        self.body.rowconfigure(2, weight=1)
+
+        self.empty_var = tk.StringVar(value="")
+        ttk.Label(self.body, textvariable=self.empty_var, style="Muted.TLabel").grid(
+            row=3, column=0, sticky="w", pady=(6, 0))
+
+        row4 = ttk.Frame(self.body)
+        row4.grid(row=4, column=0, sticky="w", pady=(8, 0))
+        self.restore_btn = ttk.Button(row4, text="Put this backup back", style="Big.TButton",
+                                      command=self.restore_selected, state="disabled")
+        self.restore_btn.grid(row=0, column=0)
+        self.refresh_btn = ttk.Button(row4, text="Refresh list", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=1, padx=(8, 0))
+        ttk.Label(self.body,
+                  text="Putting a backup back overwrites your website folder and your Minecraft "
+                       "server folder with the files in it. The Minecraft server is stopped "
+                       "first if it is running.",
+                  style="Muted.TLabel", wraplength=780, justify="left").grid(
+            row=5, column=0, sticky="w", pady=(10, 0))
+
+        self.set_status("Press “Back up now” to save your website and your Minecraft world.", "info")
+        self.refresh()
+
+    def _page(self, key):
+        return self.app.pages.get(key)
+
+    def _site_folder(self):
+        page = self._page("website")
+        if page is None:
+            return be.default_site_folder()
+        return os.path.expanduser(page.folder_var.get().strip() or "~")
+
+    def _server_folder(self):
+        page = self._page("server")
+        if page is None:
+            return be.default_minecraft_folder()
+        return os.path.expanduser(page.folder_var.get().strip() or "~")
+
+    def on_show(self):
+        self._show_folders()
+        self.refresh()
+        if self._server_running():
+            self.set_status("The Minecraft server is running. It is stopped while a backup is "
+                            "put back, and left stopped afterwards.", "warn")
+
+    def _server_running(self):
+        page = self._page("server")
+        return bool(page is not None and page.server.running)
+
+    def _show_folders(self):
+        self.folders_var.set(f"Your website folder: {self._site_folder()}\n"
+                             f"Your Minecraft folder: {self._server_folder()}\n"
+                             f"Backups are kept in: {be.backup_folder()}")
+
+    def _action_buttons(self):
+        return [self.backup_btn, self.refresh_btn]
+
+    def refresh(self):
+        self._show_folders()
+        self.backups.delete(*self.backups.get_children())
+        self._rows = be.list_backups()
+        for item in self._rows:
+            self.backups.insert("", "end", values=(item["created"], item["size_text"],
+                                                   item["name"]))
+        self.empty_var.set("" if self._rows else "There are no backups yet.")
+        self._update_buttons()
+
+    def _selected(self):
+        selection = self.backups.selection()
+        if not selection:
+            return None
+        index = self.backups.index(selection[0])
+        if index >= len(self._rows):
+            return None
+        return self._rows[index]
+
+    def _update_buttons(self):
+        ready = self._selected() is not None and not self._busy
+        self.restore_btn.state(["!disabled"] if ready else ["disabled"])
+
+    def _run(self, work, busy_text, done, failed):
+        if self._busy:
+            return
+        self._busy = True
+        self._update_buttons()
+
+        def finish(result):
+            self._busy = False
+            self._sync_server_page()
+            self.refresh()
+            done(result)
+
+        def error(exc):
+            self._busy = False
+            self._sync_server_page()
+            self.refresh()
+            failed(exc)
+
+        self.run_job(work, self._action_buttons() + [self.restore_btn], busy_text,
+                     on_finish=finish, on_error=error)
+
+    def _sync_server_page(self):
+        """The Minecraft page shows a server as running until it is told otherwise."""
+        page = self._page("server")
+        if page is not None:
+            page._set_running(page.server.running)
+
+    def make_backup(self):
+        site, server = self._site_folder(), self._server_folder()
+        self._run(lambda emit: be.create_backup(site, server, emit),
+                  "Saving your website and your Minecraft world… Please wait.",
+                  self._backup_done, self._backup_failed)
+
+    def _backup_done(self, path):
+        if not path:
+            self.set_status("The backup could not be made. See the technical details.", "bad")
+            return
+        item = next((row for row in self._rows if row["path"] == path), None)
+        size = item["size_text"] if item else ""
+        self.set_status(f"Backup saved in {os.path.dirname(path)}" +
+                        (f" ({size})." if size else "."), "ok")
+
+    def _backup_failed(self, exc):
+        self.set_status(f"The backup could not be made: {exc}", "bad")
+
+    def restore_selected(self):
+        item = self._selected()
+        if item is None:
+            return
+        if not messagebox.askyesno(
+                "Put this backup back?",
+                f"Put the backup from {item['created']} back?\n\n"
+                "Your website folder and your Minecraft server folder are overwritten with the "
+                "files in it. Files that are not in the backup are left alone."):
+            return
+        path = item["path"]
+        site, server = self._site_folder(), self._server_folder()
+        self._run(lambda emit: self._restore(path, site, server, emit),
+                  "Putting the backup back… Please wait.",
+                  self._restore_done,
+                  lambda exc: self.set_status(f"That backup could not be put back: {exc}", "bad"))
+
+    def _restore(self, path, site, server, emit):
+        """Stop the Minecraft server if needed, then copy the backup's files back."""
+        page = self._page("server")
+        self._stopped_server = bool(page is not None and page.server.running)
+        if self._stopped_server:
+            emit("Stopping the Minecraft server first, so its files are not in use…")
+            page.server.stop(emit)
+            emit("The Minecraft server is stopped. Start it again when the restore is done.")
+        return be.restore_backup(path, site, server, emit)
+
+    def _restore_done(self, counts):
+        if not counts:
+            self.set_status("The backup was put back, but it held no files for these folders.",
+                            "warn")
+            return
+        parts = ", ".join(f"{count} file(s) in the {name} folder"
+                          for name, count in counts.items())
+        message = f"Backup put back: {parts}."
+        if self._stopped_server:
+            message += " The Minecraft server was stopped for this — start it again when ready."
+        self._stopped_server = False
+        self.set_status(message, "ok")
+
+
 class App(tk.Tk):
+    NAV_GROUPS = (
+        (None, [("home", "Home"), ("security", "Security checkup")]),
+        ("Protection", [("firewall", "Firewall"), ("antivirus", "Virus scan"),
+                        ("antimalware", "Spyware check")]),
+        ("Hosting", [("website", "My website"), ("server", "Minecraft server")]),
+        ("Minecraft", [("minecraft", "Plugins"), ("players", "Players"),
+                       ("moderation", "Moderation")]),
+    )
+
     def __init__(self):
         super().__init__()
         self.title("m73mz - Easy Computer Care")
-        self.geometry("1040x760")
-        self.minsize(900, 640)
+        self.geometry("1160x820")
+        self.minsize(1000, 700)
         self.configure(bg=BG)
         make_styles(self)
         self.findings = {"virus": None, "spyware": None, "website": "off"}
@@ -2515,33 +3288,32 @@ class App(tk.Tk):
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
 
-        sidebar = ttk.Frame(self, padding=(12, 16))
+        sidebar = tk.Frame(self, bg=SIDEBAR_BG, width=240)
         sidebar.grid(row=0, column=0, sticky="ns")
-        ttk.Label(sidebar, text="m73mz", font=("DejaVu Sans", 20, "bold")).pack(
-            anchor="w", padx=8, pady=(4, 2))
-        ttk.Label(sidebar, text="Easy computer care", style="Muted.TLabel").pack(
-            anchor="w", padx=8, pady=(0, 16))
-        nav_specs = [
-            ("home", "Home"),
-            ("security", "Security checkup"),
-            ("firewall", "Firewall"),
-            ("antivirus", "Virus scan"),
-            ("antimalware", "Spyware check"),
-            ("website", "My website"),
-            ("server", "Minecraft server"),
-            ("minecraft", "Minecraft plugins"),
-            ("players", "Players"),
-            ("moderation", "Moderation"),
-        ]
-        self.nav_buttons = {}
-        for key, label in nav_specs:
-            btn = ttk.Button(sidebar, text=label, style="Nav.TButton",
-                             command=lambda k=key: self.show_page(k))
-            btn.pack(fill="x", pady=3)
-            self.nav_buttons[key] = btn
-        ttk.Label(sidebar, text="Tip: A password window may open.\nThat is normal.",
-                  style="Muted.TLabel", justify="left").pack(side="bottom", anchor="w",
-                                                            padx=8, pady=8)
+        sidebar.grid_propagate(False)
+
+        brand = tk.Frame(sidebar, bg=SIDEBAR_BG)
+        brand.pack(fill="x", padx=22, pady=(24, 16))
+        tk.Label(brand, text="m73mz", font=("DejaVu Sans", 20, "bold"), bg=SIDEBAR_BG,
+                 fg="#ffffff").pack(anchor="w")
+        tk.Label(brand, text="Easy computer care", font=FONT_SMALL, bg=SIDEBAR_BG,
+                 fg=SIDEBAR_TEXT).pack(anchor="w", pady=(2, 0))
+
+        self.nav_items = {}
+        for heading, entries in self.NAV_GROUPS:
+            if heading is None:
+                tk.Frame(sidebar, bg=SIDEBAR_BG, height=4).pack(fill="x")
+            else:
+                tk.Label(sidebar, text=heading.upper(), font=FONT_TINY, bg=SIDEBAR_BG,
+                         fg="#5b6c85", anchor="w", padx=22).pack(fill="x", pady=(14, 4))
+            for key, label in entries:
+                item = NavItem(sidebar, label, lambda k=key: self.show_page(k))
+                item.pack(fill="x")
+                self.nav_items[key] = item
+
+        tk.Label(sidebar, text="A password window may open.\nThat is normal.", font=FONT_SMALL,
+                 bg=SIDEBAR_BG, fg="#5b6c85", justify="left", anchor="w").pack(
+            side="bottom", fill="x", padx=22, pady=18)
 
         self.content = ttk.Frame(self)
         self.content.grid(row=0, column=1, sticky="nsew")
@@ -2569,8 +3341,7 @@ class App(tk.Tk):
         for k, page in self.pages.items():
             if k != key:
                 page.grid_remove()
-            self.nav_buttons[k].configure(
-                style="NavActive.TButton" if k == key else "Nav.TButton")
+            self.nav_items[k].set_active(k == key)
         page = self.pages[key]
         page.grid()
         if hasattr(page, "on_show"):

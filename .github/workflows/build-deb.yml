@@ -21,16 +21,26 @@ jobs:
       - name: Smoke test the window under Xvfb
         run: |
           xvfb-run -a python3 -c "
-          import m73mz
+          import os, tempfile, m73mz, backend
+          backend.CONFIG_DIR = os.path.join(tempfile.mkdtemp(), 'config')
           app = m73mz.App()
           app.update()
-          for key in ('security', 'firewall', 'antivirus', 'antimalware', 'website', 'server', 'minecraft', 'moderation', 'home'):
+          for key in ('security', 'firewall', 'antivirus', 'antimalware', 'website', 'server', 'minecraft', 'players', 'moderation', 'home'):
               app.show_page(key)
               app.update()
           plugins = app.pages['minecraft']
           plugins._changed.add('Example.jar')
           app.pages['server']._plugins_loaded()
           assert not plugins._changed, 'the restart flag should clear when the server starts'
+          website = app.pages['website']
+          website.set_status('Locked for the test.', 'ok', lock=True)
+          assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
+          assert website.lock_var.get(), 'the lock down card describes the site'
+          security = app.pages['security']
+          assert security.integrity_var.get(), 'the file integrity card explains itself'
+          security._show_results([{'key': 'firewall', 'title': 'Firewall', 'status': 'pass',
+                                   'detail': 'On.'}])
+          app.update()
           print('window ok')
           app._on_close()
           "
@@ -242,7 +252,7 @@ jobs:
           backend.CONFIG_DIR = os.path.join(folder, 'config')
           try:
               backend.harden_plan(folder)
-              raise AssertionError('expected FileNotFoundError without server.properties')
+              raise AssertionError('expected an error without server.properties')
           except FileNotFoundError as exc:
               assert 'server.properties' in str(exc), exc
 
@@ -484,6 +494,281 @@ jobs:
                   pass
           print('hosting firewall preset ok')
           "
+
+      - name: Test the file integrity check
+        run: |
+          python3 -c "
+          import hashlib, json, os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(os.path.join(site, 'css'))
+          os.makedirs(server)
+          open(os.path.join(site, 'index.html'), 'w').write('hello')
+          open(os.path.join(site, 'css', 'style.css'), 'w').write('body{}')
+          open(os.path.join(server, 'server.jar'), 'w').write('jar')
+
+          assert backend.integrity_summary() is None
+          sums = backend.file_checksums(site)
+          assert sorted(sums) == ['css/style.css', 'index.html'], sums
+          assert sums['index.html'] == hashlib.sha256(b'hello').hexdigest(), sums['index.html']
+
+          try:
+              backend.integrity_changes([site])
+              raise AssertionError('expected RuntimeError')
+          except RuntimeError as exc:
+              assert 'trusted copy' in str(exc), exc
+
+          backend.build_integrity_baseline([site, server])
+          assert os.path.isfile(backend.integrity_file())
+          made, folders, files = backend.integrity_summary()
+          assert made and folders == 2 and files == 3, (made, folders, files)
+          assert backend.integrity_changes([site, server]) == []
+
+          open(os.path.join(site, 'index.html'), 'w').write('hello again')
+          open(os.path.join(site, 'new.html'), 'w').write('new')
+          os.remove(os.path.join(server, 'server.jar'))
+          changes = backend.integrity_changes([site, server])
+          kinds = {(c['kind'], c['path']) for c in changes}
+          assert kinds == {('changed', 'index.html'), ('added', 'new.html'),
+                           ('removed', 'server.jar')}, kinds
+          assert all(c['folder'] in (site, server) for c in changes), changes
+
+          backend.build_integrity_baseline([site, server])
+          assert backend.integrity_changes([site, server]) == []
+
+          data = json.load(open(backend.integrity_file()))
+          assert set(data['folders']) == {site, server}, data['folders']
+          assert len(data['folders'][site]['index.html']) == 64
+          print('file integrity ok')
+          "
+
+      - name: Test the website lock down
+        run: |
+          python3 -c "
+          import base64, os, stat, tempfile, urllib.error, urllib.request, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          site = os.path.join(work, 'site')
+          os.makedirs(os.path.join(site, 'photos'))
+          open(os.path.join(site, 'index.html'), 'w').write('hello lock down')
+          open(os.path.join(site, 'photos', 'one.txt'), 'w').write('x')
+
+          # Nothing is set yet, so the site is open and the private defaults are on.
+          assert backend.website_settings() == {'no_listings': True, 'headers': True,
+                                                'local_only': False, 'auth': None}
+          assert not backend.website_is_protected()
+
+          backend.set_website_password('ann', 'hunter2')
+          settings = backend.website_settings()
+          assert settings['auth']['username'] == 'ann', settings
+          assert 'hunter2' not in settings['auth']['hash'], settings['auth']
+          assert settings['auth']['hash'].startswith('pbkdf2_sha256\$'), settings['auth']
+          assert backend.verify_password(settings['auth']['hash'], 'hunter2')
+          assert not backend.verify_password(settings['auth']['hash'], 'hunter3')
+          assert backend.website_is_protected(settings)
+          mode = stat.S_IMODE(os.stat(backend.website_config_path()).st_mode)
+          assert mode == 0o600, oct(mode)
+          try:
+              backend.set_website_password('', 'hunter2')
+              raise AssertionError('expected ValueError for an empty name')
+          except ValueError:
+              pass
+
+          def fetch(path, name=None, password=None):
+              request = urllib.request.Request('http://127.0.0.1:8766' + path)
+              if name is not None:
+                  raw = ('%s:%s' % (name, password)).encode()
+                  request.add_header('Authorization', 'Basic ' + base64.b64encode(raw).decode())
+              return urllib.request.urlopen(request)
+
+          server = backend.WebsiteServer()
+          server.start(site, 8766, print)
+          assert server.running and server.host == ''
+          for kwargs in ({}, {'name': 'ann', 'password': 'wrong'}):
+              try:
+                  fetch('/', **kwargs)
+                  raise AssertionError('expected 401 for %r' % (kwargs,))
+              except urllib.error.HTTPError as exc:
+                  assert exc.code == 401, exc.code
+                  assert 'Basic realm' in exc.headers['WWW-Authenticate'], exc.headers
+          answer = fetch('/', 'ann', 'hunter2')
+          assert answer.read() == b'hello lock down'
+          assert answer.headers['X-Content-Type-Options'] == 'nosniff'
+          assert answer.headers['X-Frame-Options'] == 'SAMEORIGIN'
+          assert answer.headers['Referrer-Policy'] == 'no-referrer'
+          try:
+              fetch('/photos/', 'ann', 'hunter2')
+              raise AssertionError('directory listings should be turned off')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 403, exc.code
+          server.stop()
+          assert not server.running
+
+          # Turning the checks off is remembered; the password stays a hash on disk.
+          backend.clear_website_password()
+          settings = backend.website_settings()
+          settings['no_listings'] = False
+          settings['headers'] = False
+          backend.save_website_settings(settings)
+          assert backend.website_settings()['no_listings'] is False
+          assert not backend.website_is_protected()
+          server.start(site, 8767, print)
+          assert fetch('/photos/').status == 200
+          assert 'X-Frame-Options' not in fetch('/').headers
+          server.stop()
+
+          # Locking the site to the home network binds it to that address only.
+          settings = backend.website_settings()
+          settings['local_only'] = True
+          backend.save_website_settings(settings)
+          server.start(site, 8768, print)
+          assert server.host == backend.lan_address(), (server.host, backend.lan_address())
+          assert urllib.request.urlopen('http://%s:8768/' % server.host).read() == b'hello lock down'
+          server.stop()
+          print('website lock down ok')
+          "
+
+      - name: Test the intrusion blocking panel
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          jail_dir = os.path.join(work, 'fail2ban', 'jail.d')
+          os.makedirs(jail_dir)
+          backend.FAIL2BAN_CONF = os.path.join(work, 'fail2ban', 'jail.conf')
+          backend.FAIL2BAN_JAIL_DIR = jail_dir
+          backend.FAIL2BAN_JAIL_FILE = os.path.join(jail_dir, 'm73mz.local')
+          backend.DATA_DIR = os.path.join(work, 'data')
+
+          with open(backend.FAIL2BAN_CONF, 'w') as fh:
+              fh.write('[sshd]\nenabled = true\n[DEFAULT]\nbantime = 1h\n')
+          with open(os.path.join(jail_dir, 'defaults-debian.conf'), 'w') as fh:
+              fh.write('[sshd]\nenabled = false\n')
+
+          # Debian's own files say the SSH jail is off, and there is no file of ours yet.
+          assert backend.intrusion_jail_flags() == {'sshd': False, 'm73mz-website': False}, \
+              backend.intrusion_jail_flags()
+
+          # Our file is read last, so it wins over everything before it.
+          with open(backend.FAIL2BAN_JAIL_FILE, 'w') as fh:
+              fh.write('[sshd]\nenabled = true\n[m73mz-website]\nenabled = true\n')
+          assert backend.intrusion_jail_flags() == {'sshd': True, 'm73mz-website': True}
+
+          text = backend._fail2ban_jail_text({'sshd': True, 'm73mz-website': False})
+          assert '[m73mz-website]' in text and 'enabled = false' in text, text
+          assert 'logpath = ' + backend.website_access_log() in text, text
+          assert os.path.isfile(backend.website_access_log())
+          assert 'fail2ban' in text and 'm73mz-website' in text
+          assert '401|403|404' in backend.FAIL2BAN_FILTER_TEXT, backend.FAIL2BAN_FILTER_TEXT
+
+          raw = """@@client
+          /usr/bin/fail2ban-client
+          @@status
+          Status
+          |- Number of jail:\t1
+          `- Jail list:\tsshd
+          @@jail sshd
+          Status for the jail: sshd
+          |- Filter
+          |  |- Currently failed:\t3
+          |  |- Total failed:\t42
+          |  `- Journal matches:\t_SYSTEMD_UNIT=ssh.service
+          `- Actions
+             |- Currently banned:\t2
+             |- Total banned:\t5
+             `- Banned IP list:\t203.0.113.9 198.51.100.7
+          @@expiry
+          {"sshd|203.0.113.9": 1700000000, "sshd|198.51.100.7": null}
+          @@end
+          """
+          report = backend.parse_fail2ban_report(raw)
+          assert report['installed'] is True and report['running'] is True, report
+          sshd = report['jails']['sshd']
+          assert sshd['enabled'] is True and sshd['failed'] == 42, sshd
+          assert sshd['banned'] == [{'ip': '203.0.113.9', 'until': 1700000000},
+                                    {'ip': '198.51.100.7', 'until': None}], sshd
+          assert report['jails']['m73mz-website'] == {'enabled': False, 'banned': [],
+                                                      'failed': None}, report['jails']
+
+          missing = backend.parse_fail2ban_report('@@client\n\n@@status\n'
+                                                   'ERROR: fail2ban is not running\n@@end\n')
+          assert missing['installed'] is False and missing['running'] is False, missing
+
+          assert backend.check_ip(' 203.0.113.9 ') == '203.0.113.9'
+          assert backend.check_ip('2001:db8::1') == '2001:db8::1'
+          for bad in ('', 'nope', '1.2.3'):
+              try:
+                  backend.check_ip(bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+          try:
+              backend.check_jail('nope')
+              raise AssertionError('expected ValueError for an unknown jail')
+          except ValueError:
+              pass
+          print('intrusion blocking ok')
+          PY
+
+      - name: Test the website access log
+        run: |
+          python3 - <<'PY'
+          import base64, os, re, tempfile, urllib.error, urllib.request, backend
+
+          backend.DATA_DIR = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(backend.DATA_DIR, 'config')
+          folder = tempfile.mkdtemp()
+          open(os.path.join(folder, 'index.html'), 'w').write('hello')
+          server = backend.WebsiteServer()
+          server.start(folder, 8766, lambda line: None)
+          urllib.request.urlopen('http://127.0.0.1:8766/').read()
+          server.stop()
+
+          log = open(backend.website_access_log()).read()
+          assert '"GET / HTTP/1.1" 200' in log, log
+          assert log.split()[0] == '127.0.0.1', log
+          assert server._log_file is None, 'the log file should be closed again'
+
+          # fail2ban must be able to read these exact lines: a wrong password is a 401 and a
+          # missing page a 404, both in the usual web server log shape.
+          def get(path, credentials=None):
+              request = urllib.request.Request('http://127.0.0.1:8766' + path)
+              if credentials:
+                  request.add_header('Authorization', 'Basic ' + base64.b64encode(
+                      ('%s:%s' % credentials).encode()).decode())
+              return urllib.request.urlopen(request)
+
+          backend.set_website_password('ann', 'hunter2')
+          server.start(folder, 8766, lambda line: None)
+          try:
+              get('/')
+              raise AssertionError('expected 401 without the password')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 401, exc.code
+          try:
+              get('/nope.html', ('ann', 'hunter2'))
+              raise AssertionError('expected 404 for a page that is not there')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 404, exc.code
+          server.stop()
+
+          lines = [line for line in open(backend.website_access_log()).read().splitlines()
+                   if ' 401 ' in line or ' 404 ' in line]
+          assert len(lines) == 2, lines
+          failregex = re.search(r'failregex = (.+)', backend.FAIL2BAN_FILTER_TEXT).group(1)
+          # <HOST> is what fail2ban turns into a named group around the address.
+          pattern = re.compile(failregex.replace('<HOST>', r'(?P<host>\S+)'))
+          for line in lines:
+              match = pattern.match(line)
+              assert match, (failregex, line)
+              assert match.group('host') == '127.0.0.1', match.group('host')
+          print('website access log ok')
+          PY
 
       - name: Build package
         run: sh build-deb.sh

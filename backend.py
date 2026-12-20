@@ -5,11 +5,14 @@ password prompt and the app itself never runs as root.
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import functools
 import getpass
 import hashlib
 import hmac
+import io
+import ipaddress
 import json
 import os
 import re
@@ -19,6 +22,8 @@ import socket
 import stat
 import struct
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -387,6 +392,7 @@ class WebsiteServer:
     def __init__(self):
         self._httpd = None
         self._host = ""
+        self._log_file = None
 
     @property
     def running(self):
@@ -414,9 +420,30 @@ class WebsiteServer:
         no_listings = bool(settings.get("no_listings"))
         headers = bool(settings.get("headers"))
 
+        # Every visit is written to a file too, because fail2ban reads that file to spot a
+        # computer that keeps asking for pages it may not have.
+        log_path = ensure_access_log()
+        try:
+            access_log = open(log_path, "a", encoding="utf-8", buffering=1)
+        except OSError as exc:
+            access_log = None
+            on_line(f"Could not write the access log {log_path}: {exc}")
+        self._log_file = access_log
+
+        def note(line):
+            if access_log is not None:
+                try:
+                    access_log.write(line + "\n")
+                except OSError:
+                    pass
+            on_line(line)
+
         class Handler(SimpleHTTPRequestHandler):
             def log_message(self, fmt, *args):
-                on_line(f"{self.address_string()} - {fmt % args}")
+                # Apache's shape, one line per request, so the fail2ban filter can read it:
+                # 203.0.113.9 - - [20/Dec/2026 09:41:02] "GET /missing HTTP/1.1" 404 -
+                note("{} - - [{}] {}".format(self.address_string(),
+                                             self.log_date_time_string(), fmt % args))
 
             def _may_use(self):
                 """Ask for the name and password when the site is locked with one."""
@@ -429,7 +456,7 @@ class WebsiteServer:
                     except (ValueError, UnicodeDecodeError):
                         given = ""
                     name, _, password = given.partition(":")
-                    if (hmac.compare_digest(name, username)
+                    if (hmac.compare_digest(name.encode("utf-8"), username.encode("utf-8"))
                             and verify_password(password_hash, password)):
                         return True
                 on_line(f"{self.address_string()} - wrong name or password")
@@ -483,6 +510,12 @@ class WebsiteServer:
         if httpd is not None:
             httpd.shutdown()
             httpd.server_close()
+        log_file, self._log_file = self._log_file, None
+        if log_file is not None:
+            try:
+                log_file.close()
+            except OSError:
+                pass
 
 
 # ------------------------------------------------------ minecraft server
@@ -1252,8 +1285,8 @@ def strong_password(length=24):
 def harden_plan(server_folder):
     """The safe values hardening would write, and the new RCON password.
 
-    Returns {"changes": [{"key", "now", "new"}, …], "password": str}; settings that already
-    have the safe value are left out, so an empty "changes" means nothing would be touched.
+    Returns {"changes": [{"key", "now", "new"}, …], "password": str}. Settings that already
+    have the safe value are left out; the RCON password is renewed every time.
     """
     folder = os.path.expanduser(server_folder)
     if not os.path.isfile(os.path.join(folder, "server.properties")):
@@ -1282,7 +1315,8 @@ def apply_server_hardening(server_folder, plan, emit=None):
     path = os.path.join(folder, "server.properties")
     if not os.path.isfile(path):
         raise FileNotFoundError("There is no server.properties in that folder.")
-    backup = os.path.join(folder, SERVER_PROPERTIES_BACKUP.format(time.strftime("%Y%m%d-%H%M%S")))
+    backup = os.path.join(
+        folder, SERVER_PROPERTIES_BACKUP.format(time.strftime("%Y%m%d-%H%M%S")))
     shutil.copy2(path, backup)
     say(f"Kept the old settings in {backup}")
 
@@ -2120,4 +2154,647 @@ def integrity_changes(folders, emit=None):
                 changes.append({"folder": path, "path": name, "kind": "changed"})
     say(f"{len(changes)} differences from the trusted copy.")
     return changes
+
+
+# --------------------------------------------------------- app updates
+
+APP_VERSION = "1.0.0"           # keep in step with VERSION in build-deb.sh
+GITHUB_REPO = "orbit-cyber/m73mz"
+RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+UPDATE_FILE = "update-check.json"
+UPDATE_CHECK_SECONDS = 24 * 60 * 60
+
+
+def installed_version():
+    """The version of this copy: what dpkg installed, else the one built into the app."""
+    if has_tool("dpkg-query"):
+        try:
+            proc = run(["dpkg-query", "-W", "-f=${Version}", "m73mz"], timeout=20)
+            name = (proc.stdout or "").strip()
+            if proc.returncode == 0 and name:
+                return name
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return APP_VERSION
+
+
+def version_numbers(text):
+    """The numbers in a version string, so 1.10 is newer than 1.9; 'v1.2.0' becomes (1, 2, 0)."""
+    return tuple(int(part) for part in re.findall(r"\d+", str(text or "")))
+
+
+def is_newer(candidate, current):
+    """True when version candidate is newer than current."""
+    left = version_numbers(candidate)
+    right = version_numbers(current)
+    if not left or not right:
+        return False
+    width = max(len(left), len(right))
+    return left + (0,) * (width - len(left)) > right + (0,) * (width - len(right))
+
+
+def update_file():
+    return os.path.join(CONFIG_DIR, UPDATE_FILE)
+
+
+def read_update_cache():
+    """The result of the last check: {'time': epoch, 'version', 'date', 'page', 'deb_url',
+    'deb_name'}, or None when there has never been one."""
+    try:
+        with open(update_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("time"), (int, float)):
+        return None
+    for key in ("version", "date", "page", "deb_url", "deb_name"):
+        if not isinstance(data.get(key), str):
+            data[key] = ""
+    return data
+
+
+def save_update_cache(data):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = update_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(part, update_file())
+
+
+def latest_release(emit=None):
+    """The newest published release on the project's GitHub page."""
+    say = emit if emit is not None else (lambda _line: None)
+    say(f"Looking up the newest release at {RELEASES_API}")
+    request = urllib.request.Request(RELEASES_API, headers={
+        "User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise RuntimeError("There are no published releases yet, so there is nothing to "
+                               "compare this copy with.") from exc
+        raise RuntimeError(f"GitHub answered with error {exc.code}.") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError("Could not reach GitHub. Check the internet connection, then try "
+                           "again.") from exc
+    version = str(data.get("tag_name") or data.get("name") or "").strip().lstrip("vV")
+    if not version:
+        raise RuntimeError("The newest release on GitHub has no version number.")
+    deb = {}
+    for asset in data.get("assets") or []:
+        if str(asset.get("name") or "").endswith(".deb"):
+            deb = asset
+            break
+    release = {
+        "version": version,
+        "date": str(data.get("published_at") or ""),
+        "page": str(data.get("html_url") or RELEASES_PAGE),
+        "deb_url": str(deb.get("browser_download_url") or ""),
+        "deb_name": os.path.basename(str(deb.get("name") or "")),
+    }
+    say(f"Newest release: {version}" + (f" ({release['date'][:10]})" if release["date"] else ""))
+    return release
+
+
+def check_for_update(emit=None, force=False):
+    """Compare this copy with the newest release, asking GitHub at most once a day.
+
+    Returns {'current', 'latest', 'date', 'page', 'deb_url', 'deb_name', 'newer',
+    'checked_at', 'from_cache'}. With force=True the day-old answer is ignored.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    current = installed_version()
+    cache = read_update_cache()
+    now = time.time()
+    from_cache = False
+    if cache and not force and now - cache["time"] < UPDATE_CHECK_SECONDS:
+        release = {key: cache[key] for key in ("version", "date", "page", "deb_url", "deb_name")}
+        checked_at = cache["time"]
+        from_cache = True
+        say("Using the answer from the last check, which was less than a day ago.")
+    else:
+        release = latest_release(say)
+        checked_at = now
+        save_update_cache({"time": now, **release})
+    say(f"This copy is {current}; the newest release is {release['version']}.")
+    return {
+        "current": current,
+        "latest": release["version"],
+        "date": release["date"],
+        "page": release["page"],
+        "deb_url": release["deb_url"],
+        "deb_name": release["deb_name"],
+        "newer": is_newer(release["version"], current),
+        "checked_at": checked_at,
+        "from_cache": from_cache,
+    }
+
+
+def release_date(text):
+    """A GitHub timestamp as plain words: '2026-12-20T10:11:12Z' becomes '20 December 2026'."""
+    try:
+        when = datetime.datetime.strptime(str(text or "")[:10], "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return f"{when.day} {when.strftime('%B %Y')}"
+
+
+def downloads_folder():
+    """Where a downloaded .deb goes: ~/Downloads, made when it is not there yet."""
+    folder = os.path.join(os.path.expanduser("~"), "Downloads")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def download_update(deb_url, deb_name="", emit=None, progress=None):
+    """Save the newest release's .deb into ~/Downloads and return its path."""
+    if not deb_url.startswith("https://"):
+        raise RuntimeError("This release does not have a .deb file to download. Open its page "
+                           "on GitHub instead.")
+    name = os.path.basename(deb_name or "") or os.path.basename(
+        urllib.parse.urlparse(deb_url).path) or "m73mz.deb"
+    if not name.endswith(".deb"):
+        name += ".deb"
+    target = os.path.join(downloads_folder(), name)
+    download = emit if emit is not None else (lambda _line: None)
+    _download(deb_url, target, download, progress=progress)
+    download(f"Saved {target}")
+    log_action("update", f"Downloaded {name}")
+    return target
+
+
+def open_folder(path):
+    """Show a folder in the desktop's file manager."""
+    opener = shutil.which("xdg-open") or shutil.which("gio")
+    if not opener:
+        raise RuntimeError("There is no program here to open a folder.")
+    argv = [opener, path] if os.path.basename(opener) == "xdg-open" else [opener, "open", path]
+    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# ---------------------------------------------------- intrusion blocking
+
+DATA_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz")
+ACCESS_LOG_FILE = "website-access.log"
+FAIL2BAN_CONF = "/etc/fail2ban/jail.conf"
+FAIL2BAN_JAIL_DIR = "/etc/fail2ban/jail.d"
+FAIL2BAN_JAIL_FILE = os.path.join(FAIL2BAN_JAIL_DIR, "m73mz.local")
+FAIL2BAN_FILTER_FILE = "/etc/fail2ban/filter.d/m73mz-website.conf"
+INTRUSION_JAILS = (("sshd", "Remote login (SSH)"), ("m73mz-website", "My website"))
+
+FAIL2BAN_FILTER_TEXT = (
+    "# Written by m73mz: counts the wrong password and not-found answers of the website\n"
+    "# this app serves, so a computer that keeps asking for pages it may not have is blocked.\n"
+    "[Definition]\n"
+    "failregex = ^<HOST> - - \\[[^]]*\\] \"[^\"]*\" (?:401|403|404)\\b\n"
+    "ignoreregex =\n"
+)
+
+# One root script gathers everything the panel shows, so a look costs one password prompt.
+FAIL2BAN_SCRIPT = r"""set +e
+echo '@@client'
+command -v fail2ban-client
+echo '@@status'
+fail2ban-client status 2>&1
+for jail in $(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' '); do
+    echo "@@jail $jail"
+    fail2ban-client status "$jail" 2>&1
+done
+echo '@@expiry'
+python3 - <<'PY'
+import json
+try:
+    import sqlite3
+    con = sqlite3.connect('file:/var/lib/fail2ban/fail2ban.sqlite3?mode=ro', uri=True)
+    ends = {}
+    for jail, ip, started, length in con.execute('select jail, ip, timeofban, bantime from bans'):
+        if started is None:
+            continue
+        length = 0 if length is None else int(length)
+        ends['%s|%s' % (jail, ip)] = None if length < 0 else int(started) + length
+    print(json.dumps(ends))
+except Exception:
+    print('{}')
+PY
+echo '@@end'
+"""
+
+
+def website_access_log():
+    """The file the website server writes each visit to, and that fail2ban watches."""
+    return os.path.join(DATA_DIR, ACCESS_LOG_FILE)
+
+
+def ensure_access_log():
+    """Make the access log exist, because a jail will not start while its log file is missing."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    path = website_access_log()
+    if not os.path.exists(path):
+        with open(path, "a", encoding="utf-8"):
+            pass
+    return path
+
+
+def _enabled_flags(text):
+    """{section: True/False} from the “enabled = …” lines of a fail2ban config file."""
+    flags = {}
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            continue
+        if section and "=" in line:
+            key, value = line.split("=", 1)
+            if key.strip().lower() == "enabled":
+                flags[section] = value.strip().lower() in ("true", "yes", "1", "on")
+    return flags
+
+
+def intrusion_jail_flags():
+    """Which of the two jails are on, read the way fail2ban reads its files: last one wins."""
+    flags = {name: False for name, _label in INTRUSION_JAILS}
+    paths = [FAIL2BAN_CONF]
+    try:
+        paths += [os.path.join(FAIL2BAN_JAIL_DIR, name)
+                  for name in sorted(os.listdir(FAIL2BAN_JAIL_DIR)) if name.endswith(".conf")]
+    except OSError:
+        pass
+    paths += [os.path.join(os.path.dirname(FAIL2BAN_JAIL_DIR), "jail.local"), FAIL2BAN_JAIL_FILE]
+    for path in paths:
+        for section, value in _enabled_flags(_read_text(path)).items():
+            if section in flags:
+                flags[section] = value
+    return flags
+
+
+def _fail2ban_jail_text(flags):
+    """The jail file the panel keeps up to date: watching the SSH login and the website."""
+    log_path = ensure_access_log()
+    lines = [
+        "# Written by m73mz — the Intrusion blocking panel keeps this file up to date.",
+        "",
+        "[sshd]",
+        "enabled = {}".format("true" if flags.get("sshd") else "false"),
+        "findtime = 10m",
+        "maxretry = 5",
+        "bantime = 1h",
+        "",
+        "[m73mz-website]",
+        "enabled = {}".format("true" if flags.get("m73mz-website") else "false"),
+        "filter = m73mz-website",
+        "logpath = {}".format(log_path),
+        "findtime = 10m",
+        "maxretry = 10",
+        "bantime = 1h",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _split_sections(text):
+    """Split the root script's answer on its @@ markers."""
+    sections = []
+    marker, body = None, []
+    for line in text.splitlines():
+        if line.startswith("@@"):
+            if marker is not None:
+                sections.append((marker, "\n".join(body)))
+            marker, body = line[2:].strip(), []
+        elif marker is not None:
+            body.append(line)
+    if marker is not None:
+        sections.append((marker, "\n".join(body)))
+    return sections
+
+
+def _jail_numbers(text):
+    """The banned addresses and the wrong-try count from one jail's status answer."""
+    banned, failed = [], None
+    for line in text.splitlines():
+        plain = line.strip().lstrip("|-` ").strip()
+        if plain.startswith("Total failed:"):
+            value = plain.split(":", 1)[1].strip()
+            failed = int(value) if value.isdigit() else None
+        elif plain.startswith("Banned IP list:"):
+            banned = plain.split(":", 1)[1].split()
+    return {"banned": banned, "failed": failed}
+
+
+def parse_fail2ban_report(text):
+    """Turn the root script's answer into what the panel shows."""
+    installed, running = False, False
+    blocks, expiry = {}, {}
+    for marker, chunk in _split_sections(text):
+        if marker == "client":
+            installed = chunk.strip().startswith("/")
+        elif marker == "status":
+            running = "Jail list:" in chunk
+        elif marker.startswith("jail "):
+            blocks[marker[5:].strip()] = _jail_numbers(chunk)
+        elif marker == "expiry":
+            try:
+                expiry = json.loads(chunk.strip() or "{}")
+            except ValueError:
+                expiry = {}
+    jails = {name: {"enabled": False, "banned": [], "failed": None}
+             for name, _label in INTRUSION_JAILS}
+    for name, numbers in blocks.items():
+        jails[name] = {
+            "enabled": True,
+            "banned": [{"ip": ip, "until": expiry.get("{}|{}".format(name, ip))}
+                       for ip in numbers["banned"]],
+            "failed": numbers["failed"],
+        }
+    return {"installed": installed, "running": running, "jails": jails}
+
+
+def fail2ban_report(emit=None):
+    """Ask fail2ban what it watches and blocks, and what it blocked before, in one prompt."""
+    say = emit if emit is not None else (lambda _line: None)
+    if not has_tool("fail2ban-client"):
+        say("fail2ban is not installed.")
+        return {"installed": False, "running": False,
+                "jails": {name: {"enabled": False, "banned": [], "failed": None}
+                          for name, _label in INTRUSION_JAILS}}
+    say("$ fail2ban-client status")
+    proc = run(["/bin/sh", "-c", FAIL2BAN_SCRIPT], elevated=True, timeout=120)
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if "@@client" not in output:
+        raise RuntimeError((proc.stderr or "").strip() or
+                           "fail2ban could not be asked. Please enter your password when the "
+                           "window asks for it.")
+    report = parse_fail2ban_report(output)
+    labels = dict(INTRUSION_JAILS)
+    for name, info in report["jails"].items():
+        say("{}: {}, {} blocked".format(labels.get(name, name),
+                                        "on" if info["enabled"] else "off",
+                                        len(info["banned"])))
+        for ban in info["banned"]:
+            until = format_time(ban["until"]) if ban["until"] else "no end time"
+            say("  {} until {}".format(ban["ip"], until))
+    return report
+
+
+def _run_elevated_script(script, args=(), emit=None, timeout=300):
+    """Run one shell script as root, printing everything it says; returns its exit code."""
+    say = emit if emit is not None else (lambda _line: None)
+    proc = run(["/bin/sh", "-c", script, "sh", *args], elevated=True, timeout=timeout)
+    for line in (proc.stdout or "").splitlines() + (proc.stderr or "").splitlines():
+        say(line)
+    say("[exit code {}]".format(proc.returncode))
+    return proc.returncode
+
+
+def write_intrusion_settings(flags, emit=None):
+    """Save the two jails and switch them on or off; returns the exit code."""
+    say = emit if emit is not None else (lambda _line: None)
+    work = tempfile.mkdtemp(prefix="m73mz-fail2ban-")
+    try:
+        jail_tmp = os.path.join(work, "m73mz.local")
+        filter_tmp = os.path.join(work, "m73mz-website.conf")
+        with open(jail_tmp, "w", encoding="utf-8") as fh:
+            fh.write(_fail2ban_jail_text(flags))
+        with open(filter_tmp, "w", encoding="utf-8") as fh:
+            fh.write(FAIL2BAN_FILTER_TEXT)
+        say("Watching the website visits in {}".format(ensure_access_log()))
+        script = (
+            "set -e\n"
+            'install -m 0644 "$1" ' + FAIL2BAN_JAIL_FILE + "\n"
+            'install -m 0644 "$2" ' + FAIL2BAN_FILTER_FILE + "\n"
+            "systemctl enable fail2ban >/dev/null 2>&1 || true\n"
+            "if fail2ban-client ping >/dev/null 2>&1; then fail2ban-client reload; "
+            "else systemctl restart fail2ban || service fail2ban restart; fi\n"
+        )
+        return _run_elevated_script(script, (jail_tmp, filter_tmp), say, timeout=180)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def install_intrusion_blocking(emit=None):
+    """Install fail2ban, then turn on the SSH and website jails. Returns the exit code."""
+    say = emit if emit is not None else (lambda _line: None)
+    say("Installing fail2ban, the program that blocks computers which keep trying…")
+    code = _run_elevated_script(
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban\n", (), say, timeout=1800)
+    if code != 0:
+        say("fail2ban could not be installed. Check the details, then try again.")
+        return code
+    return write_intrusion_settings({"sshd": True, "m73mz-website": True}, say)
+
+
+def check_jail(name):
+    """One of the two jails the app knows how to watch."""
+    if name not in dict(INTRUSION_JAILS):
+        raise ValueError("Unknown watcher: {}".format(name))
+    return name
+
+
+def check_ip(text):
+    """A tidy IPv4 or IPv6 address, or a ValueError saying what to type."""
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("Type the address to block, for example 203.0.113.9")
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError as exc:
+        raise ValueError("“{}” is not an address. It should look like 203.0.113.9.".format(
+            text)) from exc
+
+
+def _fail2ban_client(args, emit=None):
+    """Run fail2ban-client as root; returns (exit code, its answer)."""
+    say = emit if emit is not None else (lambda _line: None)
+    client = _require("fail2ban-client", "fail2ban")
+    say("$ fail2ban-client " + " ".join(args))
+    proc = run([client, *args], elevated=True, timeout=120)
+    for line in (proc.stdout or "").splitlines() + (proc.stderr or "").splitlines():
+        say(line)
+    say("[exit code {}]".format(proc.returncode))
+    return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).strip()
+
+
+def fail2ban_ban(ip, jail, emit=None):
+    """Block one address by hand. Returns (exit code, fail2ban's answer)."""
+    return _fail2ban_client(["set", check_jail(jail), "banip", check_ip(ip)], emit)
+
+
+def fail2ban_unban(ip, jail, emit=None):
+    """Let one address in again. Returns (exit code, fail2ban's answer)."""
+    return _fail2ban_client(["set", check_jail(jail), "unbanip", check_ip(ip)], emit)
+
+
+# ------------------------------------------------------------- backups
+
+BACKUP_DIR = os.path.join(os.path.expanduser("~"), "Backups")
+BACKUP_KEEP = 5
+BACKUP_PREFIX = "m73mz-backup-"
+BACKUP_MANIFEST = "backup.json"
+
+
+def backup_folder():
+    """Where the .tar.gz files go: ~/Backups, made when the first one is written."""
+    return BACKUP_DIR
+
+
+def _backup_size_text(size):
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def list_backups():
+    """The backups on disk, newest first: name, date, size and the file it lives in."""
+    folder = backup_folder()
+    items = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return items
+    for name in names:
+        if not (name.startswith(BACKUP_PREFIX) and name.endswith(".tar.gz")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        items.append({
+            "path": path,
+            "name": name,
+            "created": format_time(info.st_mtime),
+            "when": info.st_mtime,
+            "size": info.st_size,
+            "size_text": _backup_size_text(info.st_size),
+        })
+    items.sort(key=lambda item: item["when"], reverse=True)
+    return items
+
+
+def _prune_backups(emit):
+    """Keep only the newest backups, as the page promises."""
+    for old in list_backups()[BACKUP_KEEP:]:
+        try:
+            os.remove(old["path"])
+        except OSError as exc:
+            emit(f"Could not remove the old backup {old['name']}: {exc}")
+            continue
+        emit(f"Removed the oldest backup {old['name']} (only the {BACKUP_KEEP} newest are kept).")
+
+
+def _folder_size(folder):
+    total = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def create_backup(site_folder, server_folder, emit, operator=None):
+    """Pack the website folder and the Minecraft server folder into one dated .tar.gz.
+
+    Returns the path of the new backup. The two folders go in as website/ and minecraft/,
+    and a small backup.json says where they came from so a restore knows where to put them.
+    """
+    folder = backup_folder()
+    os.makedirs(folder, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d-%H%M%S", time.localtime())
+    path = os.path.join(folder, f"{BACKUP_PREFIX}{stamp}.tar.gz")
+    counter = 1
+    while os.path.exists(path):
+        counter += 1
+        path = os.path.join(folder, f"{BACKUP_PREFIX}{stamp}-{counter}.tar.gz")
+
+    site = os.path.abspath(os.path.expanduser(site_folder)) if site_folder else ""
+    server = os.path.abspath(os.path.expanduser(server_folder)) if server_folder else ""
+    sources = [("website", site), ("minecraft", server)]
+    if not any(source and os.path.isdir(source) for _name, source in sources):
+        raise RuntimeError("There is no website folder and no Minecraft server folder to save yet.")
+
+    manifest = {
+        "created": format_time(time.time()),
+        "operator": operator or operator_name(),
+        "website": site,
+        "minecraft": server,
+    }
+    emit(f"Writing {path}")
+    with tarfile.open(path, "w:gz") as tar:
+        for name, source in sources:
+            if not source:
+                continue
+            if not os.path.isdir(source):
+                emit(f"There is no {name} folder at {source} yet, so it is left out.")
+                continue
+            emit(f"Adding the {name} folder {source} ({_backup_size_text(_folder_size(source))})…")
+            tar.add(source, arcname=name)
+        data = json.dumps(manifest, indent=1).encode("utf-8")
+        info = tarfile.TarInfo(BACKUP_MANIFEST)
+        info.size = len(data)
+        info.mtime = int(time.time())
+        info.mode = 0o644
+        tar.addfile(info, io.BytesIO(data))
+    size = os.path.getsize(path)
+    emit(f"Saved {path} ({_backup_size_text(size)})")
+    log_action("backup", f"Saved {os.path.basename(path)} ({_backup_size_text(size)})", operator)
+    _prune_backups(emit)
+    return path
+
+
+def read_backup_manifest(path):
+    """The backup.json stored in a backup: when it was made and which folders it holds."""
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            member = tar.extractfile(BACKUP_MANIFEST)
+            if member is None:
+                return {}
+            data = json.loads(member.read().decode("utf-8"))
+    except (OSError, ValueError, tarfile.TarError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def restore_backup(path, site_folder=None, server_folder=None, emit=None, operator=None):
+    """Put a backup's files back into the folders it was made from. Returns how many went back.
+
+    The folders recorded in the backup are used unless the caller passes others.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    manifest = read_backup_manifest(path)
+    targets = {
+        "website": site_folder or manifest.get("website") or "",
+        "minecraft": server_folder or manifest.get("minecraft") or "",
+    }
+    say(f"Reading {path}")
+    counts = {}
+    with tempfile.TemporaryDirectory(prefix="m73mz-restore-") as work:
+        with tarfile.open(path, "r:gz") as tar:
+            tar.extractall(work, filter="data")
+        for name, target in targets.items():
+            source = os.path.join(work, name)
+            if not os.path.isdir(source):
+                say(f"The backup has no {name} folder, so it is skipped.")
+                continue
+            if not target:
+                say(f"There is no {name} folder to put the files back into, so it is skipped.")
+                continue
+            target = os.path.abspath(os.path.expanduser(target))
+            os.makedirs(target, exist_ok=True)
+            files = sum(len(names) for _root, _dirs, names in os.walk(source))
+            say(f"Putting {files} file(s) back into {target}…")
+            shutil.copytree(source, target, dirs_exist_ok=True)
+            counts[name] = files
+    total = sum(counts.values())
+    detail = ", ".join(f"{counts[name]} {name} file(s)" for name in ("website", "minecraft")
+                       if name in counts) or "nothing"
+    say(f"Restored {os.path.basename(path)}: {detail}.")
+    log_action("restore", f"{os.path.basename(path)} — {detail}", operator)
+    return counts
 
