@@ -440,6 +440,77 @@ class TrafficPanel(ttk.Frame):
         self._set_badge("Could not read", "warn")
 
 
+class RecentVisitorsPanel(ttk.Frame):
+    """The newest visits to the website from the access log, newest first."""
+
+    def __init__(self, master):
+        super().__init__(master, style="Card.TFrame", padding=(18, 12))
+        self._job = None
+        self.columnconfigure(0, weight=1)
+        header = ttk.Frame(self, style="CardInner.TFrame")
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text="Recent visitors", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.refresh_btn = ttk.Button(header, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=1)
+        self.clear_btn = ttk.Button(header, text="Clear list", command=self.clear)
+        self.clear_btn.grid(row=0, column=2, padx=(8, 0))
+
+        self.visits = ttk.Treeview(self, columns=("time", "address", "page", "answer"),
+                                    show="headings", height=4, selectmode="none")
+        for column, heading, width in (("time", "When", 130), ("address", "Address", 140),
+                                        ("page", "Page", 260), ("answer", "Answer", 80)):
+            self.visits.heading(column, text=heading)
+            self.visits.column(column, width=width, anchor="w")
+        self.visits.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+
+        self.today_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.today_var, style="CardMuted.TLabel", wraplength=780,
+                  justify="left").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.note_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.note_var, style="CardMuted.TLabel", wraplength=780,
+                  justify="left").grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+    def refresh(self):
+        if self._job is not None:
+            return
+        job = Job(self, QuietLog(), [self.refresh_btn], lambda emit: be.website_visitors(),
+                  on_finish=self._show, on_error=self._failed)
+        self._job = job
+        job.start()
+
+    def _show(self, report):
+        self._job = None
+        self.visits.delete(*self.visits.get_children())
+        for visit in report["visits"]:
+            self.visits.insert("", "end", values=(
+                visit["time"], visit["address"], visit["page"], visit["status"]))
+        if report["today"]:
+            counted = ", ".join(f"{item['address']} ({item['count']})"
+                                for item in report["today"])
+            self.today_var.set(f"Visits today from each address: {counted}")
+        else:
+            self.today_var.set("No visits from any address today.")
+        if not report["available"]:
+            self.note_var.set("The log is empty or the website has not been started yet.")
+        elif not report["visits"]:
+            self.note_var.set("No visits are in the log yet.")
+        else:
+            self.note_var.set("Newest visits first. “Clear list” only empties this list, "
+                              "not the log file.")
+
+    def _failed(self, exc):
+        self._job = None
+        self.note_var.set(f"The recent visitors could not be read: {exc}")
+
+    def clear(self):
+        self.visits.delete(*self.visits.get_children())
+        self.today_var.set("")
+        self.note_var.set("The list was cleared. It did not change the log file. "
+                          "Press Refresh to read the log again.")
+
+
 class HomePage(ttk.Frame):
     """Friendly dashboard: how protected this computer is, and a button for every job."""
 
@@ -2352,6 +2423,8 @@ class WebsitePage(BasePage):
         self.storage.grid(row=8, column=0, sticky="ew", pady=(16, 0))
         self.traffic = TrafficPanel(self.body)
         self.traffic.grid(row=9, column=0, sticky="ew", pady=(16, 0))
+        self.visitors = RecentVisitorsPanel(self.body)
+        self.visitors.grid(row=10, column=0, sticky="ew", pady=(16, 0))
 
         self._refresh_lock_summary()
         self._show_stopped_status()
@@ -2363,6 +2436,7 @@ class WebsitePage(BasePage):
     def on_show(self):
         self.storage.refresh()
         self.traffic.refresh()
+        self.visitors.refresh()
 
     def _open_backups(self):
         self.app.show_page("backups")
@@ -3112,6 +3186,7 @@ class MinecraftServerPage(BasePage):
         self._sharing = False
         self._versions = []
         self._versions_loaded = False
+        self._service_state = None
 
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
@@ -3225,7 +3300,34 @@ class MinecraftServerPage(BasePage):
                                     "Storage for the Minecraft server")
         self.storage.grid(row=10, column=0, sticky="ew", pady=(14, 0))
 
+        service_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        service_card.grid(row=11, column=0, sticky="ew", pady=(14, 0))
+        service_card.columnconfigure(0, weight=1)
+        ttk.Label(service_card, text="Keep the server running on its own",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.service_var = tk.StringVar(value="")
+        ttk.Label(service_card, textvariable=self.service_var, style="Card.TLabel",
+                  wraplength=760, justify="left").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        service_buttons = ttk.Frame(service_card, style="CardInner.TFrame")
+        service_buttons.grid(row=2, column=0, sticky="w", pady=(12, 0))
+        self.service_install_btn = ttk.Button(service_buttons, text="Install the service",
+                                              style="Big.TButton",
+                                              command=self.install_service)
+        self.service_install_btn.grid(row=0, column=0)
+        self.service_remove_btn = ttk.Button(service_buttons, text="Remove the service",
+                                             command=self.remove_service, state="disabled")
+        self.service_remove_btn.grid(row=0, column=1, padx=(10, 0))
+        self.service_refresh_btn = ttk.Button(service_buttons, text="Refresh",
+                                              command=self.refresh_service)
+        self.service_refresh_btn.grid(row=0, column=2, padx=(10, 0))
+        ttk.Label(service_card,
+                  text="The server has to be stopped from this page (press “Stop the server”) "
+                       "before the service can be removed.",
+                  style="CardMuted.TLabel", wraplength=760, justify="left").grid(
+            row=3, column=0, sticky="w", pady=(10, 0))
+
         self.set_status("Press “Install the server” to download Paper and Java.", "info")
+        self.refresh_service()
         self.after(150, self._drain)
 
     def _server_folder(self):
@@ -3236,6 +3338,7 @@ class MinecraftServerPage(BasePage):
 
     def on_show(self):
         self.storage.refresh()
+        self.refresh_service()
         if not self._versions_loaded:
             self._versions_loaded = True
             threading.Thread(target=self._load_versions, daemon=True).start()
@@ -3296,6 +3399,10 @@ class MinecraftServerPage(BasePage):
     def start(self):
         if self.server.running or self._transitioning:
             return
+        if self._service_running():
+            self.set_status("The Minecraft server is already running as the background service. "
+                            "Press “Stop the server” if you want to stop it.", "info")
+            return
         folder = self._server_folder()
         try:
             self.server.start(folder, self._version(), self._lines.put)
@@ -3313,6 +3420,13 @@ class MinecraftServerPage(BasePage):
         if self._transitioning:
             return
         if not self.server.running:
+            if self._service_running():
+                self._transitioning = True
+                self._set_running(True)
+                self.set_status("Stopping the Minecraft server… Please wait.", "info")
+                Job(self, self.log, [], be.stop_server_service,
+                    on_finish=self._service_stopped, on_error=self._stop_failed).start()
+                return
             self._set_running(False)
             return
         if self.tunnel.running:
@@ -3330,6 +3444,13 @@ class MinecraftServerPage(BasePage):
         self.set_status("The Minecraft server is stopped. Press “Start the server” to run it "
                         "again.", "info")
 
+    def _service_stopped(self, _result):
+        self._transitioning = False
+        self._plugins_loaded()
+        self.refresh_service()
+        self.set_status("The Minecraft server is stopped. Press “Start the server” to run it "
+                        "again.", "info")
+
     def _plugins_loaded(self):
         """Tell the plugins page that the jar files in the plugins folder are no longer pending."""
         page = self.app.pages.get("minecraft")
@@ -3338,13 +3459,20 @@ class MinecraftServerPage(BasePage):
 
     def _stop_failed(self, exc):
         self._transitioning = False
-        self._set_running(self.server.running)
+        self.refresh_service()
         self.set_status(f"The Minecraft server could not stop: {exc}", "bad")
 
     def restart(self):
         if self._transitioning:
             return
         if not self.server.running:
+            if self._service_running():
+                self._transitioning = True
+                self._set_running(True)
+                self.set_status("Restarting the Minecraft server… Please wait.", "info")
+                Job(self, self.log, [], be.restart_server_service,
+                    on_finish=self._service_restarted, on_error=self._restart_failed).start()
+                return
             self.start()
             return
         folder = self._server_folder()
@@ -3371,9 +3499,17 @@ class MinecraftServerPage(BasePage):
         else:
             self.set_status("The Minecraft server stopped and could not start again.", "bad")
 
+    def _service_restarted(self, _result):
+        self._transitioning = False
+        self.refresh_service()
+        if self._service_running():
+            self.set_status("The Minecraft server was restarted and is running.", "ok")
+        else:
+            self.set_status("The Minecraft server stopped and could not start again.", "bad")
+
     def _restart_failed(self, exc):
         self._transitioning = False
-        self._set_running(self.server.running)
+        self.refresh_service()
         self.set_status(f"The Minecraft server could not restart: {exc}", "bad")
 
     def send_command(self):
@@ -3425,9 +3561,99 @@ class MinecraftServerPage(BasePage):
         return "\n".join(lines)
 
     def _hardened(self, backup):
-        self._set_running(self.server.running)
+        self._set_running(self._server_running())
         self.set_status("The server is safer now. Restart the server for the new settings to "
                         "apply.", "ok")
+
+    # ----------------------------------------------------- background service
+
+    def _service_running(self):
+        return self._service_state == "running"
+
+    def _server_running(self):
+        """Whether the server runs, started from this page or by the background service."""
+        return self.server.running or self._service_running()
+
+    def refresh_service(self):
+        """Read whether the background service is set up and running, and say so in plain words."""
+        self._service_state = be.server_service_state()
+        if self._service_state == "not installed":
+            self.service_var.set(
+                "No background service is set up yet. Press “Install the service” to start the "
+                "server by itself after the computer boots, and to start it again if it stops "
+                "unexpectedly.")
+        elif self._service_state == "running":
+            self.service_var.set("The background service is set up and the Minecraft server is "
+                                 "running.")
+        else:
+            self.service_var.set("The background service is set up, but the Minecraft server is "
+                                 "stopped.")
+        if self._service_running() and not self.server.running and not self._address:
+            self._show_address(self._server_folder())
+        self._set_running(self._server_running())
+
+    def install_service(self):
+        if self._transitioning:
+            return
+        if self._server_running():
+            self.set_status("Stop the Minecraft server first (press “Stop the server”), then "
+                            "install the service.", "warn")
+            return
+        folder = self._server_folder()
+        version = self._version()
+        self._transitioning = True
+        self._set_running(False)
+        self.run_job(lambda emit: be.install_server_service(folder, version, emit),
+                     [],
+                     "Setting up the background service… Please wait.",
+                     on_finish=self._service_installed,
+                     on_error=self._service_install_failed)
+
+    def _service_installed(self, _result):
+        self._transitioning = False
+        self.refresh_service()
+        if self._service_running():
+            self.set_status("The background service is set up and the Minecraft server is running.",
+                            "ok")
+        else:
+            self.set_status("The background service is set up. The Minecraft server starts by "
+                            "itself after the computer boots.", "ok")
+        self.after(3000, self.refresh_service)
+
+    def _service_install_failed(self, exc):
+        self._transitioning = False
+        self.refresh_service()
+        self.set_status(f"The background service could not be set up: {exc}", "bad")
+
+    def remove_service(self):
+        if self._transitioning:
+            return
+        if self._server_running():
+            self.set_status("Stop the Minecraft server first (press “Stop the server”), then "
+                            "remove the service.", "warn")
+            return
+        if not messagebox.askyesno(
+                "Remove the background service?",
+                "Remove the background service?\n\n"
+                "The Minecraft server then only runs when you press “Start the server” here. "
+                "Your server folder and settings stay as they are."):
+            return
+        self._transitioning = True
+        self._set_running(False)
+        self.set_status("Removing the background service… Please wait.", "info")
+        Job(self, self.log, [], be.remove_server_service,
+            on_finish=self._service_removed, on_error=self._service_remove_failed).start()
+
+    def _service_removed(self, _result):
+        self._transitioning = False
+        self.refresh_service()
+        self.set_status("The background service is removed. The server now starts only from this "
+                        "page.", "ok")
+
+    def _service_remove_failed(self, exc):
+        self._transitioning = False
+        self.refresh_service()
+        self.set_status(f"The background service could not be removed: {exc}", "bad")
 
     def _show_address(self, folder):
         self._address = be.server_address(folder)
@@ -3444,7 +3670,7 @@ class MinecraftServerPage(BasePage):
     def share(self):
         if self._sharing or self.tunnel.running:
             return
-        if not self.server.running:
+        if not self._server_running():
             self.set_status("Start the Minecraft server first, then share it.", "warn")
             return
         port = be.server_port(self._server_folder())
@@ -3501,7 +3727,7 @@ class MinecraftServerPage(BasePage):
             self.public_var.set("")
             self.public_label.grid_remove()
             self.public_note.grid_remove()
-        active = self.server.running and not self._transitioning
+        active = self._server_running() and not self._transitioning
         self.share_btn.state(
             ["!disabled"] if active and not sharing and not self._sharing else ["disabled"])
         self.unshare_btn.state(["!disabled"] if sharing else ["disabled"])
@@ -3514,17 +3740,27 @@ class MinecraftServerPage(BasePage):
             self.server.stop()
 
     def _set_running(self, running):
-        self._running_ui = running
+        service = self._service_running()
+        running = bool(running) or service
+        self._running_ui = self.server.running
         busy = self._transitioning
         active = running and not busy
+        own = active and self.server.running
         self.start_btn.state(["disabled"] if running or busy else ["!disabled"])
-        for button in (self.stop_btn, self.restart_btn, self.copy_btn, self.send_btn):
+        for button in (self.stop_btn, self.restart_btn, self.copy_btn):
             button.state(["!disabled"] if active else ["disabled"])
-        self.command_entry.state(["!disabled"] if active else ["disabled"])
+        self.send_btn.state(["!disabled"] if own else ["disabled"])
+        self.command_entry.state(["!disabled"] if own else ["disabled"])
         for widget in (self.folder_entry, self.browse_btn, self.version_box):
             widget.state(["disabled"] if running or busy else ["!disabled"])
         self.install_btn.state(["disabled"] if running or busy else ["!disabled"])
         self.harden_btn.state(["disabled"] if running or busy else ["!disabled"])
+        self.service_install_btn.state(
+            ["!disabled"] if self._service_state == "not installed" and not running and not busy
+            else ["disabled"])
+        self.service_remove_btn.state(
+            ["!disabled"] if self._service_state in ("running", "stopped") and not busy
+            else ["disabled"])
         self._set_sharing(self.tunnel.running)
         if active:
             self._address_row.grid()

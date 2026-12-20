@@ -3721,3 +3721,200 @@ def describe_traffic(traffic):
     return text
 
 
+# ---------------------------------------------------- recent visitors
+
+VISITOR_LIMIT = 20
+
+
+def read_website_access_log():
+    """The text of the access log, or None when the server has not written one."""
+    path = website_access_log()
+    try:
+        size = os.path.getsize(path)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            if size > TRAFFIC_READ_LIMIT:
+                fh.seek(size - TRAFFIC_READ_LIMIT)
+                fh.readline()  # drop the half line the cut left
+            return fh.read()
+    except OSError:
+        return None
+
+
+def parse_access_visits(text):
+    """One dict per readable visit, in the order the server wrote them."""
+    visits = []
+    for raw in text.splitlines():
+        match = ACCESS_LINE_RE.match(raw.strip())
+        if not match:
+            continue
+        when = parse_access_time(match.group("when"))
+        page = access_page(match.group("request"))
+        if when is None or not page:
+            continue
+        visits.append({"when": when, "address": match.group("host"), "page": page,
+                       "status": int(match.group("status"))})
+    return visits
+
+
+def website_visitors(now=None, limit=VISITOR_LIMIT):
+    """The newest visits newest first, and how many visits came from each address today."""
+    now = now or datetime.datetime.now()
+    path = website_access_log()
+    report = {"available": False, "log_path": path, "visits": [], "today": []}
+    text = read_website_access_log()
+    if text is None:
+        return report
+    report["available"] = True
+    visits = list(reversed(parse_access_visits(text)))
+    today = {}
+    for visit in visits:
+        if visit["when"].date() == now.date():
+            today[visit["address"]] = today.get(visit["address"], 0) + 1
+    report["today"] = [{"address": address, "count": count}
+                       for address, count in sorted(today.items(),
+                                                    key=lambda item: (-item[1], item[0]))]
+    report["visits"] = [{"time": format_time(visit["when"].timestamp()),
+                         "address": visit["address"], "page": visit["page"],
+                         "status": visit["status"]} for visit in visits[:limit]]
+    return report
+
+
+# ------------------------------------------------ minecraft server service
+
+SERVER_UNIT = "m73mz-minecraft"
+
+
+def server_unit_path(suffix):
+    return os.path.join(SYSTEMD_USER_DIR, f"{SERVER_UNIT}.{suffix}")
+
+
+def _systemd_quote(text):
+    """Quote one word for a systemd unit line, where "%" is a specifier character."""
+    text = str(text).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{text}"'
+
+
+def server_service_units(server_folder, java_path):
+    """(service text, timer text) that keep this Minecraft server running with systemd.
+
+    The timer starts the server after the computer starts, and the service asks
+    systemd to start it again when the server stops unexpectedly.
+    """
+    folder = os.path.abspath(os.path.expanduser(server_folder))
+    jar = os.path.join(folder, SERVER_JAR)
+    command = " ".join([_systemd_quote(java_path), "-Xmx2G", "-Xms1G", "-jar",
+                        _systemd_quote(jar), "--nogui"])
+    service = (
+        "[Unit]\n"
+        "Description=m73mz Minecraft server\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"WorkingDirectory={_systemd_quote(folder)}\n"
+        f"ExecStart={command}\n"
+        "Restart=on-failure\n"
+        "RestartSec=15\n"
+        "TimeoutStopSec=90\n"
+    )
+    timer = (
+        "[Unit]\n"
+        "Description=Start the m73mz Minecraft server after the computer starts\n\n"
+        "[Timer]\n"
+        "OnBootSec=45s\n"
+        f"Unit={SERVER_UNIT}.service\n\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    return service, timer
+
+
+def server_service_installed():
+    """Whether the background service for the Minecraft server is set up."""
+    return all(os.path.isfile(server_unit_path(suffix)) for suffix in ("service", "timer"))
+
+
+def server_service_state():
+    """'not installed', 'running' or 'stopped' for the Minecraft background service."""
+    if not server_service_installed():
+        return "not installed"
+    if not has_tool("systemctl"):
+        return "stopped"
+    proc = run([shutil.which("systemctl"), "--user", "is-active", f"{SERVER_UNIT}.service"],
+               timeout=30)
+    state = (proc.stdout or "").strip()
+    return "running" if state in ("active", "activating", "reloading") else "stopped"
+
+
+def install_server_service(server_folder, mc_version, emit=None):
+    """Write and switch on the systemd user service and timer for the Minecraft server."""
+    say = emit if emit is not None else (lambda _line: None)
+    folder = os.path.abspath(os.path.expanduser(server_folder))
+    jar = os.path.join(folder, SERVER_JAR)
+    if not os.path.isfile(jar):
+        raise RuntimeError("The Minecraft server is not installed yet. "
+                           "Press “Install the server” first.")
+    version = (mc_version or "").strip() or detect_minecraft_version(folder)
+    if not version:
+        raise RuntimeError("Type the Minecraft version of your server first, for example 1.21.4.")
+    java = ensure_java(default_java_major(version), say)
+    service, timer = server_service_units(folder, java)
+    os.makedirs(SYSTEMD_USER_DIR, exist_ok=True)
+    for suffix, text in (("service", service), ("timer", timer)):
+        path = server_unit_path(suffix)
+        part = path + ".part"
+        with open(part, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(part, path)
+        say(f"Wrote {path}")
+    _systemctl_user(["daemon-reload"], emit)
+    code = _systemctl_user(["enable", "--now", f"{SERVER_UNIT}.timer"], emit)
+    if code != 0:
+        raise RuntimeError("The service files were written, but systemd would not switch the "
+                           "timer on.")
+    say("The background service is installed and the timer is on.")
+    return True
+
+
+def remove_server_service(emit=None):
+    """Switch off and delete the systemd user service and timer for the Minecraft server."""
+    say = emit if emit is not None else (lambda _line: None)
+    if has_tool("systemctl"):
+        _systemctl_user(["disable", "--now", f"{SERVER_UNIT}.timer"], emit)
+        _systemctl_user(["disable", "--now", f"{SERVER_UNIT}.service"], emit)
+    for suffix in ("timer", "service"):
+        path = server_unit_path(suffix)
+        try:
+            os.remove(path)
+            say(f"Removed {path}")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            say(f"Could not remove {path}: {exc}")
+    if has_tool("systemctl"):
+        _systemctl_user(["daemon-reload"], emit)
+    say("The background service is removed.")
+    return True
+
+
+def stop_server_service(emit=None):
+    """Stop the Minecraft server that is running as the background service."""
+    say = emit if emit is not None else (lambda _line: None)
+    code = _systemctl_user(["stop", f"{SERVER_UNIT}.service"], emit)
+    if code != 0:
+        raise RuntimeError("systemd could not stop the Minecraft server.")
+    say("The Minecraft server is stopped.")
+    return True
+
+
+def restart_server_service(emit=None):
+    """Restart the Minecraft server that is running as the background service."""
+    say = emit if emit is not None else (lambda _line: None)
+    code = _systemctl_user(["restart", f"{SERVER_UNIT}.service"], emit)
+    if code != 0:
+        raise RuntimeError("systemd could not restart the Minecraft server.")
+    say("The Minecraft server is running again.")
+    return True
+
+
+

@@ -1380,6 +1380,122 @@ jobs:
           print('ssh key panel ok')
           "
 
+      - name: Test the Minecraft server service
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.SYSTEMD_USER_DIR = os.path.join(work, 'systemd')
+          folder = os.path.join(work, 'mine craft')
+
+          # The unit and timer say how the server starts and restarts.
+          service, timer = backend.server_service_units(folder, '/usr/lib/jvm/java-21/bin/java')
+          assert 'Type=simple' in service, service
+          assert 'WorkingDirectory=\"%s\"' % os.path.abspath(folder) in service, service
+          assert ('ExecStart=\"/usr/lib/jvm/java-21/bin/java\" -Xmx2G -Xms1G '
+                  '-jar \"%s/server.jar\" --nogui' % os.path.abspath(folder)) in service, service
+          assert 'Restart=on-failure' in service and 'RestartSec=' in service, service
+          assert 'OnBootSec=' in timer, timer
+          assert 'Unit=%s.service' % backend.SERVER_UNIT in timer, timer
+          assert 'WantedBy=timers.target' in timer, timer
+          special = backend.server_service_units('/srv/100%', '/opt/a\"b/c')
+          assert '\"/srv/100%%\"' in special[0], special[0]
+          assert '\\\\\"' in special[0], special[0]
+
+          # Nothing is installed to begin with.
+          assert backend.server_service_installed() is False
+          assert backend.server_service_state() == 'not installed'
+
+          # Installing writes both files and switches the timer on.
+          calls = []
+          backend._systemctl_user = lambda args, emit=None: calls.append(args) or 0
+          backend.ensure_java = lambda major, emit, progress=None: '/usr/lib/jvm/java-21/bin/java'
+          os.makedirs(folder)
+          open(os.path.join(folder, 'server.jar'), 'wb').write(b'jar')
+          assert backend.install_server_service(folder, '1.21.4') is True
+          assert backend.server_service_installed() is True
+          assert open(backend.server_unit_path('service')).read() == service, 'unit text'
+          assert ['daemon-reload'] in calls, calls
+          assert ['enable', '--now', backend.SERVER_UNIT + '.timer'] in calls, calls
+
+          # The state line knows running from stopped, in plain state names.
+          class Answer:
+              def __init__(self, text):
+                  self.stdout = text
+          backend.run = lambda argv, timeout=30: Answer('active\n')
+          assert backend.server_service_state() == 'running'
+          backend.run = lambda argv, timeout=30: Answer('activating\n')
+          assert backend.server_service_state() == 'running'
+          backend.run = lambda argv, timeout=30: Answer('inactive\n')
+          assert backend.server_service_state() == 'stopped'
+
+          # Stopping and restarting go through systemd.
+          calls.clear()
+          backend.stop_server_service()
+          assert ['stop', backend.SERVER_UNIT + '.service'] in calls, calls
+          calls.clear()
+          backend.restart_server_service()
+          assert ['restart', backend.SERVER_UNIT + '.service'] in calls, calls
+
+          # Removing switches the timer off and deletes both files.
+          calls.clear()
+          assert backend.remove_server_service() is True
+          assert backend.server_service_installed() is False
+          assert not os.path.exists(backend.server_unit_path('timer'))
+          assert ['disable', '--now', backend.SERVER_UNIT + '.timer'] in calls, calls
+          assert backend.server_service_state() == 'not installed'
+
+          # A server folder without the jar is said plainly.
+          bare = os.path.join(work, 'bare')
+          os.makedirs(bare)
+          try:
+              backend.install_server_service(bare, '1.21.4')
+              raise AssertionError('expected RuntimeError')
+          except RuntimeError as exc:
+              assert 'Install the server' in str(exc), exc
+          print('minecraft server service ok')
+          "
+
+      - name: Test the recent website visitors panel
+        run: |
+          python3 -c "
+          import datetime, os, tempfile, backend
+          backend.DATA_DIR = tempfile.mkdtemp()
+          path = backend.website_access_log()
+          open(path, 'w').write(
+              '192.168.1.5 - - [20/May/2026 09:00:00] \"GET /index.html HTTP/1.1\" 200 -\n'
+              '192.168.1.7 - - [21/May/2026 09:30:00] \"GET /missing?x=1 HTTP/1.1\" 404 -\n'
+              '192.168.1.5 - - [21/May/2026 10:15:00] \"GET /about.html HTTP/1.1\" 200 -\n'
+              'garbage line\n')
+          now = datetime.datetime(2026, 5, 21, 11, 0, 0)
+          report = backend.website_visitors(now)
+          assert report['available'] is True, report
+          assert [v['address'] for v in report['visits']] == ['192.168.1.5', '192.168.1.7'], report
+          assert report['visits'][0]['page'] == '/about.html', report['visits'][0]
+          assert report['visits'][0]['status'] == 200, report['visits'][0]
+          assert report['visits'][0]['time'], report['visits'][0]
+          assert report['visits'][1]['page'] == '/missing', report['visits'][1]
+          assert report['visits'][1]['status'] == 404, report['visits'][1]
+          assert report['today'] == [{'address': '192.168.1.5', 'count': 2},
+                                     {'address': '192.168.1.7', 'count': 1}], report['today']
+          open(path, 'w').write('')
+          empty = backend.website_visitors(now)
+          assert empty['available'] is True and empty['visits'] == [], empty
+          assert empty['today'] == [], empty
+          os.remove(path)
+          missing = backend.website_visitors(now)
+          assert missing['available'] is False and missing['visits'] == [], missing
+          open(path, 'w').write(''.join(
+              '10.0.0.1 - - [21/May/2026 10:%02d:00] \"GET /p%d HTTP/1.1\" 200 -\n' % (i, i)
+              for i in range(25)))
+          many = backend.website_visitors(now)
+          assert len(many['visits']) == 20, len(many['visits'])
+          assert many['visits'][0]['page'] == '/p24', many['visits'][0]
+          assert many['today'] == [{'address': '10.0.0.1', 'count': 25}], many['today']
+          print('recent visitors ok')
+          "
+
       - name: Build package
         run: sh build-deb.sh
 
