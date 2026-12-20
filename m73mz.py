@@ -7,6 +7,7 @@ built-in static web server for serving a folder.
 """
 import os
 import queue
+import sys
 import threading
 import time
 import webbrowser
@@ -165,6 +166,13 @@ class LogView(ttk.Frame):
         self.text.configure(state="disabled")
 
 
+class QuietLog:
+    """Stands in for a LogView where nobody needs to read the output (the Home page)."""
+
+    def append(self, _line):
+        pass
+
+
 class Job:
     """Runs work(emit) on a worker thread and streams its output into a LogView."""
 
@@ -306,6 +314,69 @@ class BasePage(ttk.Frame):
         Job(self, self.log, all_buttons, work, on_finish=on_finish, on_error=error).start()
 
 
+class StoragePanel(ttk.Frame):
+    """How much room is left on the disk holding a folder, and how big that folder is."""
+
+    def __init__(self, master, folder_getter, title="Storage"):
+        super().__init__(master, style="Card.TFrame", padding=(18, 12))
+        self.folder_getter = folder_getter
+        self._job = None
+        self.columnconfigure(0, weight=1)
+        ttk.Label(self, text=title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.badge = tk.Label(self, text="", font=FONT_TINY, padx=10, pady=4)
+        self.badge.grid(row=0, column=1, sticky="e")
+        self.refresh_btn = ttk.Button(self, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        self.text_var = tk.StringVar(value="Checking the free space…")
+        self.text = tk.Label(self, textvariable=self.text_var, font=FONT, bg=CARD_BG, fg=TEXT,
+                             anchor="w", justify="left", wraplength=760)
+        self.text.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self._set_badge("Checking…", "info")
+
+    def _set_badge(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.badge.configure(text=text, bg=bg, fg=fg)
+
+    def _show_text(self, bg, fg):
+        self.text.configure(bg=bg, fg=fg, padx=10 if bg != CARD_BG else 0,
+                            pady=8 if bg != CARD_BG else 0)
+
+    def refresh(self):
+        """Read the free space again, on a worker thread so a big folder does not freeze."""
+        if self._job is not None:
+            return
+        folder = self.folder_getter()
+        self._set_badge("Checking…", "info")
+        self._show_text(CARD_BG, TEXT)
+        self.text_var.set(f"Checking the free space on the disk holding {folder}…")
+        job = Job(self, QuietLog(), [self.refresh_btn],
+                  lambda emit: be.storage_report(folder),
+                  on_finish=self._show, on_error=self._failed)
+        self._job = job
+        job.start()
+
+    def _show(self, report):
+        self._job = None
+        try:
+            text = be.describe_storage(report)
+        except Exception as exc:
+            self._failed(exc)
+            return
+        self.text_var.set(text)
+        if report["low"]:
+            self._set_badge("Space is low", "warn")
+            self._show_text(STATUS_COLORS["warn"][0], AMBER)
+        else:
+            self._set_badge("Space is fine", "ok")
+            self._show_text(CARD_BG, TEXT)
+
+    def _failed(self, exc):
+        self._job = None
+        self._set_badge("Could not read", "warn")
+        self._show_text(STATUS_COLORS["warn"][0], AMBER)
+        self.text_var.set(f"The free space could not be read: {exc}")
+
+
 class HomePage(ttk.Frame):
     """Friendly dashboard: how protected this computer is, and a button for every job."""
 
@@ -313,14 +384,19 @@ class HomePage(ttk.Frame):
         super().__init__(master, padding=(34, 26, 34, 22))
         self.app = app
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(0, weight=1)
 
-        ttk.Label(self, text="Your computer", style="Heading.TLabel").grid(row=0, column=0,
-                                                                          sticky="w")
-        ttk.Label(self, text="Everything this app can do, with a button for each job.",
+        self.scroll = ScrollArea(self)
+        self.scroll.grid(row=0, column=0, sticky="nsew")
+        page = self.scroll.inner
+        page.columnconfigure(0, weight=1)
+
+        ttk.Label(page, text="Your computer", style="Heading.TLabel").grid(row=0, column=0,
+                                                                           sticky="w")
+        ttk.Label(page, text="Everything this app can do, with a button for each job.",
                   style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 18))
 
-        hero = tk.Frame(self, bg=CARD_BG, highlightthickness=1, highlightbackground=BORDER)
+        hero = tk.Frame(page, bg=CARD_BG, highlightthickness=1, highlightbackground=BORDER)
         hero.grid(row=2, column=0, sticky="ew")
         hero.columnconfigure(0, weight=1)
         inner = tk.Frame(hero, bg=CARD_BG)
@@ -349,7 +425,7 @@ class HomePage(ttk.Frame):
         ttk.Button(actions, text="Refresh", command=self.refresh).grid(row=0, column=2,
                                                                       padx=(10, 0))
 
-        tiles = ttk.Frame(self)
+        tiles = ttk.Frame(page)
         tiles.grid(row=3, column=0, sticky="nsew", pady=(18, 0))
         for column in (0, 1, 2):
             tiles.columnconfigure(column, weight=1, uniform="tile")
@@ -381,6 +457,37 @@ class HomePage(ttk.Frame):
             "Checks the protections on this computer, scores them and fixes what it can.",
             "Open security checkup", "security")
 
+        updates = ttk.Frame(page, style="Card.TFrame", padding=18)
+        updates.grid(row=4, column=0, sticky="ew", pady=(0, 4))
+        updates.columnconfigure(0, weight=1)
+        ttk.Label(updates, text="Updates", style="CardTitle.TLabel").grid(row=0, column=0,
+                                                                          sticky="w")
+        self.update_badge = tk.Label(updates, text="", font=FONT_TINY, padx=10, pady=4)
+        self.update_badge.grid(row=0, column=1, sticky="e")
+        self.update_var = tk.StringVar(value="Working out which version this is…")
+        ttk.Label(updates, textvariable=self.update_var, style="CardMuted.TLabel",
+                  wraplength=780, justify="left").grid(row=1, column=0, columnspan=2,
+                                                       sticky="w", pady=(10, 0))
+        update_buttons = ttk.Frame(updates, style="CardInner.TFrame")
+        update_buttons.grid(row=2, column=0, columnspan=2, sticky="w", pady=(13, 0))
+        self.update_download_btn = ttk.Button(update_buttons, text="Download the new version",
+                                              style="Primary.TButton",
+                                              command=self.download_update, state="disabled")
+        self.update_download_btn.grid(row=0, column=0)
+        self.update_check_btn = ttk.Button(update_buttons, text="Check again",
+                                           command=lambda: self.check_updates(force=True))
+        self.update_check_btn.grid(row=0, column=1, padx=(10, 0))
+
+        self.storage = StoragePanel(page, lambda: os.path.expanduser("~"),
+                                   "Storage on this computer")
+        self.storage.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        self._build_autostart(page)
+        self.scroll.bind_wheel()
+
+        self._update_job = None
+        self._update_info = None
+        self._downloaded = ""
+
     def _card(self, parent, row, col, title, description, button_text, page_key):
         card = ttk.Frame(parent, style="Card.TFrame", padding=18)
         card.grid(row=row, column=col, sticky="nsew",
@@ -405,6 +512,68 @@ class HomePage(ttk.Frame):
     def _set_pill(self, text, kind):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         self.pill.configure(text=text, bg=bg, fg=fg)
+
+    def _build_autostart(self, page):
+        """The setting that opens m73mz by itself when the computer logs in."""
+        self._autostart = be.read_autostart()
+        card = ttk.Frame(page, style="Card.TFrame", padding=18)
+        card.grid(row=6, column=0, sticky="ew", pady=(12, 4))
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="Start m73mz with the computer",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+
+        self.autostart_var = tk.BooleanVar(value=self._autostart["enabled"])
+        ttk.Checkbutton(card, text="Open m73mz by itself when I log in",
+                        variable=self.autostart_var, style="Card.TCheckbutton",
+                        command=self.save_autostart).grid(row=1, column=0, sticky="w",
+                                                         pady=(10, 0))
+        self.autostart_website_var = tk.BooleanVar(value=self._autostart["website"])
+        self.autostart_server_var = tk.BooleanVar(value=self._autostart["server"])
+        self._autostart_boxes = []
+        for offset, (var, text) in enumerate((
+                (self.autostart_website_var,
+                 "Also start my website when m73mz opens that way"),
+                (self.autostart_server_var,
+                 "Also start the Minecraft server when m73mz opens that way"))):
+            box = ttk.Checkbutton(card, text=text, variable=var, style="Card.TCheckbutton",
+                                  command=self.save_autostart)
+            box.grid(row=2 + offset, column=0, sticky="w", padx=(26, 0),
+                     pady=(6, 0) if offset == 0 else (4, 0))
+            self._autostart_boxes.append(box)
+
+        self.autostart_note = tk.Label(card, text="", font=FONT_SMALL, bg=CARD_BG, fg=MUTED,
+                                       anchor="w", justify="left", wraplength=780)
+        self.autostart_note.grid(row=4, column=0, sticky="w", pady=(12, 0))
+        self._show_autostart_boxes()
+        self._show_autostart_note("info")
+
+    def save_autostart(self):
+        """Remember the choice and add or remove the login entry to match."""
+        state = {"enabled": bool(self.autostart_var.get()),
+                 "website": bool(self.autostart_website_var.get()),
+                 "server": bool(self.autostart_server_var.get())}
+        try:
+            self._autostart = be.save_autostart(state)
+        except OSError as exc:
+            self._autostart = state
+            self._show_autostart_boxes()
+            self._show_autostart_note("bad", f"The choice could not be saved: {exc}")
+            return
+        self._show_autostart_boxes()
+        self._show_autostart_note("ok")
+
+    def _show_autostart_boxes(self):
+        """Grey out the two server options while autostart itself is switched off."""
+        enabled = bool(self.autostart_var.get())
+        for box in self._autostart_boxes:
+            box.state(["!disabled"] if enabled else ["disabled"])
+
+    def _show_autostart_note(self, kind, message=""):
+        text = be.describe_autostart(self._autostart)
+        if message:
+            text = f"{message} {text}"
+        self.autostart_note.configure(
+            text=text, fg=STATUS_COLORS.get(kind, STATUS_COLORS["info"])[1])
 
     def open_firewall(self):
         """Open the firewall page; if the firewall is not on yet, turn it on from here."""
@@ -473,6 +642,97 @@ class HomePage(ttk.Frame):
             self._set_badge(self.security_badge, f"{score} / 100", kind)
         else:
             self._set_badge(self.security_badge, "Not checked", "info")
+
+        self.storage.refresh()
+        self.check_updates()
+
+    def check_updates(self, force=False):
+        """Ask GitHub which version is newest; at most once a day unless force is set."""
+        if self._update_job is not None:
+            return
+        self.update_check_btn.state(["disabled"])
+        self.update_download_btn.state(["disabled"])
+        self._set_update_badge("Checking…", "info")
+        if not force:
+            self.update_var.set("Comparing this copy with the newest version on GitHub…")
+        job = Job(self, QuietLog(), [],
+                  lambda emit: be.check_for_update(emit, force=force),
+                  on_finish=self._updates_checked, on_error=self._updates_failed)
+        self._update_job = job
+        job.start()
+
+    def _updates_checked(self, info):
+        self._update_job = None
+        self._update_info = info
+        self.update_check_btn.state(["!disabled"])
+        when = be.format_time(info["checked_at"])
+        if not info["newer"]:
+            self._set_update_badge("Up to date", "ok")
+            self.update_var.set(
+                f"This copy is version {info['current']}. The newest version on GitHub is "
+                f"{info['latest']}, so this copy is up to date. Checked {when}.")
+            self.update_download_btn.state(["disabled"])
+            self.update_download_btn.grid_remove()
+            return
+        self._set_update_badge("New version ready", "warn")
+        released = be.release_date(info["date"])
+        text = (f"This copy is version {info['current']}. The newest version on GitHub is "
+                f"{info['latest']}")
+        text += f", released on {released}. " if released else ". "
+        text += f"Checked {when}."
+        if self._downloaded:
+            text += f" It has been downloaded to {self._downloaded}."
+        if not info["deb_url"]:
+            text += " That release has no installer file to download; open its page on GitHub."
+        self.update_var.set(text)
+        if info["deb_url"]:
+            self.update_download_btn.grid()
+            self.update_download_btn.state(["!disabled"])
+        else:
+            self.update_download_btn.grid_remove()
+
+    def _updates_failed(self, exc):
+        self._update_job = None
+        self.update_check_btn.state(["!disabled"])
+        self.update_download_btn.state(["disabled"])
+        self.update_download_btn.grid_remove()
+        self._set_update_badge("Could not check", "info")
+        self.update_var.set(f"The newest version could not be looked up: {exc}")
+
+    def _set_update_badge(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.update_badge.configure(text=text, bg=bg, fg=fg)
+
+    def download_update(self):
+        info = self._update_info
+        if not info or not info.get("deb_url"):
+            return
+        self.update_download_btn.state(["disabled"])
+        self.update_check_btn.state(["disabled"])
+        self.update_var.set(f"Downloading version {info['latest']} into your Downloads folder…")
+        Job(self, QuietLog(), [],
+            lambda emit: be.download_update(info["deb_url"], info["deb_name"], emit),
+            on_finish=self._update_downloaded, on_error=self._update_download_failed).start()
+
+    def _update_downloaded(self, path):
+        self._downloaded = path
+        self.update_check_btn.state(["!disabled"])
+        self.update_download_btn.state(["!disabled"])
+        folder = os.path.dirname(path)
+        self.update_var.set(
+            f"Version {self._update_info['latest']} is saved as {path}, and the folder is open. "
+            "Open the file and your computer's package installer will offer to install it.")
+        try:
+            be.open_folder(folder)
+        except Exception as exc:
+            self.update_var.set(
+                f"Version {self._update_info['latest']} is saved in {folder}, but the folder "
+                f"could not be opened: {exc}")
+
+    def _update_download_failed(self, exc):
+        self.update_check_btn.state(["!disabled"])
+        self.update_download_btn.state(["!disabled"])
+        self.update_var.set(f"The new version could not be downloaded: {exc}")
 
     def on_show(self):
         self.refresh()
@@ -692,10 +952,12 @@ class SecurityPage(BasePage):
         self.rowconfigure(2, weight=1)
         self.rowconfigure(5, weight=0)
         self.body.grid_configure(sticky="nsew")
-        self.body.rowconfigure(1, weight=1)
+        self.body.rowconfigure(2, weight=1)
         self._results = []
         self._ssh_choice = False
         self._intrusion = None
+        self._report_path = None
+        self._save_after_check = False
 
         top = ttk.Frame(self.body)
         top.grid(row=0, column=0, sticky="ew")
@@ -708,8 +970,21 @@ class SecurityPage(BasePage):
                                     highlightthickness=1, highlightbackground=BORDER)
         self.score_label.grid(row=0, column=1, padx=(16, 0), sticky="w")
 
+        report_row = ttk.Frame(self.body)
+        report_row.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self.report_btn = ttk.Button(report_row, text="Save a report", style="Big.TButton",
+                                      command=self.save_report)
+        self.report_btn.grid(row=0, column=0)
+        self.open_report_btn = ttk.Button(report_row, text="Open the report",
+                                           command=self.open_report, state="disabled")
+        self.open_report_btn.grid(row=0, column=1, padx=(10, 0))
+        self.open_report_btn.grid_remove()
+        self.report_var = tk.StringVar(value="")
+        ttk.Label(report_row, textvariable=self.report_var, style="Muted.TLabel",
+                  wraplength=360, justify="left").grid(row=0, column=2, padx=(12, 0), sticky="w")
+
         self.scroll = ScrollArea(self.body)
-        self.scroll.grid(row=1, column=0, sticky="nsew", pady=(16, 0))
+        self.scroll.grid(row=2, column=0, sticky="nsew", pady=(16, 0))
         self.set_status("Press “Check this computer” to see how safe this computer is.", "info")
         self._render()
 
@@ -717,6 +992,41 @@ class SecurityPage(BasePage):
         self._update_preview()
         self._update_integrity_summary()
         self._refresh_intrusion_view()
+
+    def save_report(self):
+        """Save the report into the home folder; without a checkup, run one first."""
+        self._report_path = None
+        self.report_var.set("")
+        self.open_report_btn.state(["disabled"])
+        self.open_report_btn.grid_remove()
+        if not self._results:
+            self._save_after_check = True
+            self.check()
+            return
+        self._write_report()
+
+    def _write_report(self):
+        backups = be.list_backups()
+        findings = dict(self.app.findings)
+        try:
+            path = be.save_security_report(self._results, findings, backups)
+        except OSError as exc:
+            self.set_status(f"The report could not be saved: {exc}", "bad")
+            return
+        self._report_path = path
+        self.report_var.set(f"Saved in your home folder as {os.path.basename(path)}")
+        self.open_report_btn.grid()
+        self.open_report_btn.state(["!disabled"])
+        self.set_status(f"The report was saved as {path}. Send that file to your helper, or "
+                        "press “Open the report” to read it. It has no passwords in it.", "ok")
+
+    def open_report(self):
+        if not self._report_path:
+            return
+        try:
+            be.open_file(self._report_path)
+        except Exception as exc:
+            self.set_status(f"The report could not be opened: {exc}", "bad")
 
     def _preset_ports(self):
         try:
@@ -1222,9 +1532,14 @@ class SecurityPage(BasePage):
     def check(self):
         site, server = self._folders()
         self.run_job(lambda emit: be.security_checkup(server, site, emit),
-                     [self.check_btn],
+                     [self.check_btn, self.report_btn],
                      "Checking this computer… This can take a few seconds.",
-                     on_finish=self._show_results)
+                     on_finish=self._show_results, on_error=self._check_failed)
+
+    def _check_failed(self, exc):
+        self._save_after_check = False
+        self.show_details(True)
+        self.set_status("The checkup could not finish. See details below.", "bad")
 
     def _show_results(self, results):
         self._results = list(results or [])
@@ -1246,6 +1561,9 @@ class SecurityPage(BasePage):
             f"{failed} failed", kind)
         self.check_btn.configure(text="Check again")
         self._render()
+        if self._save_after_check:
+            self._save_after_check = False
+            self._write_report()
 
     def _render(self):
         self.scroll.clear()
@@ -1301,6 +1619,270 @@ class SecurityPage(BasePage):
             self.show_details(True)
 
 
+class SchedulePage(BasePage):
+    """What runs on its own, how often, at what time, and how each job went last time."""
+
+    FREQUENCIES = ("Every day", "Every week")
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Schedule",
+                         "Let m73mz look after this computer on its own: tick what should "
+                         "happen, choose how often and at what time.")
+        self._running = False
+        self._state = be.read_schedule()
+
+        when = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        when.grid(row=0, column=0, sticky="ew")
+        when.columnconfigure(2, weight=1)
+        ttk.Label(when, text="When it runs", style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=6, sticky="w")
+
+        self.enabled_var = tk.BooleanVar(value=self._state["enabled"])
+        ttk.Checkbutton(when, text="Run these jobs on their own", variable=self.enabled_var,
+                        style="Card.TCheckbutton",
+                        command=self._enabled_toggled).grid(
+            row=1, column=0, columnspan=6, sticky="w", pady=(10, 12))
+
+        ttk.Label(when, text="How often:", style="Card.TLabel").grid(row=2, column=0, sticky="w")
+        self.frequency_var = tk.StringVar(
+            value="Every day" if self._state["frequency"] == "daily" else "Every week")
+        self.frequency_box = ttk.Combobox(when, textvariable=self.frequency_var, width=13,
+                                          state="readonly", values=self.FREQUENCIES)
+        self.frequency_box.grid(row=2, column=1, sticky="w", padx=(10, 18))
+        self.frequency_box.bind("<<ComboboxSelected>>", lambda _event: self._frequency_changed())
+
+        self.weekday_var = tk.StringVar(value=be.WEEKDAYS[self._state["weekday"]])
+        self.weekday_box = ttk.Combobox(when, textvariable=self.weekday_var, width=12,
+                                        state="readonly", values=be.WEEKDAYS)
+        self.weekday_box.grid(row=2, column=2, sticky="w")
+
+        ttk.Label(when, text="At:", style="Card.TLabel").grid(row=2, column=3,
+                                                              padx=(18, 10), sticky="w")
+        self.time_var = tk.StringVar(value=self._state["time"])
+        ttk.Entry(when, textvariable=self.time_var, width=8).grid(row=2, column=4, sticky="w")
+        ttk.Label(when, text="(24-hour clock, for example 03:30)", style="CardMuted.TLabel").grid(
+            row=3, column=0, columnspan=6, sticky="w", pady=(8, 0))
+
+        self.save_btn = ttk.Button(when, text="Save these settings", style="Primary.TButton",
+                                   command=self.save)
+        self.save_btn.grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 0))
+
+        jobs = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        jobs.grid(row=1, column=0, sticky="ew", pady=(14, 0))
+        jobs.columnconfigure(1, weight=1)
+        ttk.Label(jobs, text="What it does", style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        self.job_vars = {}
+        self.job_labels = {}
+        for index, job in enumerate(be.SCHEDULE_JOB_ORDER, 1):
+            self.job_vars[job] = tk.BooleanVar(value=self._state["jobs"][job])
+            ttk.Checkbutton(jobs, text=be.SCHEDULE_JOB_NAMES[job],
+                            variable=self.job_vars[job], style="Card.TCheckbutton").grid(
+                row=index, column=0, sticky="w", pady=(10, 0))
+            self.job_labels[job] = ttk.Label(jobs, text="", style="CardMuted.TLabel",
+                                             wraplength=560, justify="left")
+            self.job_labels[job].grid(row=index, column=1, sticky="w", padx=(24, 0),
+                                      pady=(10, 0))
+
+        background = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        background.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        background.columnconfigure(0, weight=1)
+        ttk.Label(background, text="When this window is closed", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.timer_var = tk.StringVar(value="")
+        ttk.Label(background, textvariable=self.timer_var, style="CardMuted.TLabel",
+                  wraplength=560, justify="left").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.timer_btn = ttk.Button(background, text="", command=self.toggle_timer)
+        self.timer_btn.grid(row=2, column=0, sticky="w", pady=(12, 0))
+
+        self._refresh()
+
+    # ---------------------------------------------------------------- showing
+
+    def _folders(self):
+        site = self.app.pages["website"].folder_var.get().strip() or be.default_site_folder()
+        server = self.app.pages["server"]._server_folder()
+        return site, server
+
+    def on_show(self):
+        self._refresh()
+
+    def _refresh(self):
+        self._state = be.read_schedule()
+        self.enabled_var.set(self._state["enabled"])
+        self.frequency_var.set("Every day" if self._state["frequency"] == "daily"
+                               else "Every week")
+        self.weekday_var.set(be.WEEKDAYS[self._state["weekday"]])
+        self.time_var.set(self._state["time"])
+        for job, var in self.job_vars.items():
+            var.set(self._state["jobs"][job])
+        self._frequency_changed()
+        self._update_job_rows()
+        self._update_timer_line()
+        kind = "ok" if self._state["enabled"] else "info"
+        self.set_status(be.describe_next_run(self._state), kind)
+
+    def _frequency_changed(self):
+        every_day = self.frequency_var.get() == "Every day"
+        self.weekday_box.state(["disabled"] if every_day else ["!disabled"])
+
+    def _update_job_rows(self):
+        for job, label in self.job_labels.items():
+            entry = self._state["last"].get(job)
+            if not entry:
+                label.configure(text="Has not run yet.")
+                continue
+            went = "Worked" if entry.get("ok") else "Needs a look"
+            label.configure(text=f"Last run {entry.get('when', '')} — {went}. "
+                                 f"{entry.get('detail', '')}")
+
+    def _update_timer_line(self):
+        if be.timer_installed():
+            self.timer_var.set("The jobs also run while this window is closed and you are "
+                               "logged in.")
+            self.timer_btn.configure(text="Stop running in the background")
+        else:
+            self.timer_var.set("Right now the jobs only run while this window is open.")
+            self.timer_btn.configure(text="Also run when the window is closed")
+
+    # ---------------------------------------------------------------- saving
+
+    def _collect(self):
+        """The settings on the page as a schedule, or None when a field is wrong."""
+        time_text = self.time_var.get().strip()
+        try:
+            be.parse_schedule_time(time_text)
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return None
+        state = be.read_schedule()
+        state["enabled"] = self.enabled_var.get()
+        state["frequency"] = "daily" if self.frequency_var.get() == "Every day" else "weekly"
+        try:
+            state["weekday"] = be.WEEKDAYS.index(self.weekday_var.get())
+        except ValueError:
+            state["weekday"] = 0
+        state["time"] = time_text
+        state["jobs"] = {job: var.get() for job, var in self.job_vars.items()}
+        site, server = self._folders()
+        state["site_folder"] = os.path.abspath(os.path.expanduser(site))
+        state["server_folder"] = os.path.abspath(os.path.expanduser(server))
+        return state
+
+    def _save_state(self, state, message):
+        be.save_schedule(state)
+        self._state = state
+        self._refresh()
+        if be.timer_installed() and state["enabled"] and be.schedule_jobs(state):
+            self._reinstall_timer(state, message)
+        else:
+            self.set_status(message, "ok")
+
+    def _reinstall_timer(self, state, message):
+        self.run_job(lambda emit: be.install_timer(state, emit),
+                     [self.save_btn, self.timer_btn],
+                     "Updating the background timer…",
+                     on_finish=lambda _result: self._timer_changed(message))
+
+    def save(self):
+        state = self._collect()
+        if state is None:
+            return
+        if state["enabled"] and not be.schedule_jobs(state):
+            self.set_status("Tick at least one job in “What it does”, or switch the schedule "
+                            "off.", "warn")
+            return
+        self._save_state(state, "Saved. " + be.describe_next_run(state))
+
+    def _enabled_toggled(self):
+        if self._running:
+            return
+        state = be.read_schedule()
+        state["enabled"] = self.enabled_var.get()
+        if state["enabled"] and not be.schedule_jobs(state):
+            self.enabled_var.set(False)
+            state["enabled"] = False
+            self.set_status("Tick at least one job in “What it does” first.", "warn")
+            return
+        self._save_state(state, ("Automatic care is on. " if state["enabled"]
+                                 else "Automatic care is off. ")
+                         + be.describe_next_run(state))
+
+    # ------------------------------------------------------------ background
+
+    def toggle_timer(self):
+        if be.timer_installed():
+            self.run_job(lambda emit: be.remove_timer(emit),
+                         [self.save_btn, self.timer_btn],
+                         "Turning the background timer off…",
+                         on_finish=lambda _result: self._timer_changed(
+                             "The jobs now run only while this window is open."))
+            return
+        state = self._collect()
+        if state is None:
+            return
+        if not state["enabled"]:
+            self.set_status("Switch “Run these jobs on their own” on and save first.", "warn")
+            return
+        if not be.schedule_jobs(state):
+            self.set_status("Tick at least one job in “What it does” first.", "warn")
+            return
+        be.save_schedule(state)
+        self._state = state
+        self.run_job(lambda emit: be.install_timer(state, emit),
+                     [self.save_btn, self.timer_btn],
+                     "Setting up the background timer…",
+                     on_finish=lambda _result: self._timer_changed(
+                         "Done. The jobs also run while this window is closed, as long as you "
+                         "are logged in."))
+
+    def _timer_changed(self, message):
+        self._update_timer_line()
+        self.set_status(f"{message} {be.describe_next_run(self._state)}", "ok")
+
+    # ------------------------------------------------------------- the clock
+
+    def tick(self):
+        """Called every minute: run the jobs when their time has come."""
+        if self._running:
+            return
+        state = be.read_schedule()
+        if not be.schedule_due(state):
+            return
+        folders = (state.get("site_folder") or be.default_site_folder(),
+                   state.get("server_folder") or be.default_minecraft_folder())
+        self._running = True
+        jobs = be.schedule_jobs(state)
+        self.run_job(lambda emit: be.run_scheduled_jobs(jobs, folders[0], folders[1], emit),
+                     [],
+                     "Running what the schedule says…",
+                     on_finish=self._ran, on_error=self._run_failed)
+
+    def _ran(self, results):
+        self._running = False
+        state = be.read_schedule()
+        be.record_schedule_run(state, results or {})
+        self._refresh()
+        if not results:
+            return
+        failed = [job for job, entry in results.items() if not entry.get("ok")]
+        if failed:
+            names = ", ".join(be.SCHEDULE_JOB_NAMES[job].lower() for job in
+                              be.SCHEDULE_JOB_ORDER if job in failed)
+            self.set_status(f"The scheduled jobs ran, but these need a look: {names}. "
+                            f"{be.describe_next_run(self._state)}", "warn")
+            self.show_details(True)
+        else:
+            self.set_status(f"The scheduled jobs ran and all went well. "
+                            f"{be.describe_next_run(self._state)}", "ok")
+
+    def _run_failed(self, exc):
+        self._running = False
+        self._refresh()
+        self.set_status(f"The scheduled jobs could not run: {exc}", "bad")
+        self.show_details(True)
+
+
 class AntivirusPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Virus scan",
@@ -1353,9 +1935,11 @@ class AntivirusPage(BasePage):
     def _scan_done(self, code, quarantine):
         if code == 0:
             self.app.findings["virus"] = "clean"
+            self.app.findings["virus_at"] = time.time()
             self.set_status("All done — no viruses were found. Your files are clean.", "ok")
         elif code == 1:
             self.app.findings["virus"] = "found"
+            self.app.findings["virus_at"] = time.time()
             if quarantine:
                 self.set_status(
                     "Viruses were found! They have been moved to a safe place. See details below.",
@@ -1365,6 +1949,7 @@ class AntivirusPage(BasePage):
             self.show_details(True)
         else:
             self.app.findings["virus"] = None
+            self.app.findings["virus_at"] = None
             self.set_status("The scan could not finish. See details below.", "bad")
             self.show_details(True)
 
@@ -1405,9 +1990,11 @@ class AntimalwarePage(BasePage):
     def _done(self, code):
         if code == 0:
             self.app.findings["spyware"] = "clean"
+            self.app.findings["spyware_at"] = time.time()
             self.set_status("All done — nothing suspicious was found.", "ok")
         else:
             self.app.findings["spyware"] = "warn"
+            self.app.findings["spyware_at"] = time.time()
             self.set_status(
                 "The check finished with some warnings. See details below, or ask for help.",
                 "warn")
@@ -1538,9 +2125,28 @@ class WebsitePage(BasePage):
                   style="CardMuted.TLabel", wraplength=780, justify="left").grid(
             row=6, column=0, sticky="w", pady=(10, 0))
 
+        backup_row = ttk.Frame(self.body)
+        backup_row.grid(row=7, column=0, sticky="w", pady=(14, 0))
+        ttk.Button(backup_row, text="Back up my website and server…",
+                   command=self._open_backups).grid(row=0, column=0)
+        ttk.Label(backup_row, text="(one file with the web pages and the Minecraft world)",
+                  style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
+
+        self.storage = StoragePanel(self.body, self._site_folder, "Storage for my website")
+        self.storage.grid(row=8, column=0, sticky="ew", pady=(16, 0))
+
         self._refresh_lock_summary()
         self._show_stopped_status()
         self.after(150, self._drain)
+
+    def _site_folder(self):
+        return os.path.expanduser(self.folder_var.get().strip() or "~")
+
+    def on_show(self):
+        self.storage.refresh()
+
+    def _open_backups(self):
+        self.app.show_page("backups")
 
     def browse(self):
         current = os.path.expanduser(self.folder_var.get().strip() or "~")
@@ -2389,6 +2995,17 @@ class MinecraftServerPage(BasePage):
         self.send_btn.grid(row=0, column=2)
         command_row.columnconfigure(1, weight=1)
 
+        backup_row = ttk.Frame(self.body)
+        backup_row.grid(row=9, column=0, sticky="w", pady=(12, 0))
+        ttk.Button(backup_row, text="Back up the Minecraft world…",
+                   command=lambda: self.app.show_page("backups")).grid(row=0, column=0)
+        ttk.Label(backup_row, text="(one file with the world and the website)",
+                  style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
+
+        self.storage = StoragePanel(self.body, self._server_folder,
+                                    "Storage for the Minecraft server")
+        self.storage.grid(row=10, column=0, sticky="ew", pady=(14, 0))
+
         self.set_status("Press “Install the server” to download Paper and Java.", "info")
         self.after(150, self._drain)
 
@@ -2399,6 +3016,7 @@ class MinecraftServerPage(BasePage):
         return self.version_var.get().strip()
 
     def on_show(self):
+        self.storage.refresh()
         if not self._versions_loaded:
             self._versions_loaded = True
             threading.Thread(target=self._load_versions, daemon=True).start()
@@ -3073,6 +3691,7 @@ class BackupsPage(BasePage):
                          "back if something goes wrong.")
         self._rows = []
         self._busy = False
+        self._stopped_server = False
 
         card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
         card.grid(row=0, column=0, sticky="ew")
@@ -3209,8 +3828,15 @@ class BackupsPage(BasePage):
 
     def make_backup(self):
         site, server = self._site_folder(), self._server_folder()
-        self._run(lambda emit: be.create_backup(site, server, emit),
-                  "Saving your website and your Minecraft world… Please wait.",
+        running = self._server_running()
+
+        def work(emit):
+            if running:
+                emit("The Minecraft server is still running, so its world can change while it is "
+                     "copied. Stop the server first for a completely still copy.")
+            return be.create_backup(site, server, emit)
+
+        self._run(work, "Saving your website and your Minecraft world… Please wait.",
                   self._backup_done, self._backup_failed)
 
     def _backup_done(self, path):
@@ -3268,22 +3894,24 @@ class BackupsPage(BasePage):
 
 class App(tk.Tk):
     NAV_GROUPS = (
-        (None, [("home", "Home"), ("security", "Security checkup")]),
+        (None, [("home", "Home"), ("security", "Security checkup"), ("schedule", "Schedule")]),
         ("Protection", [("firewall", "Firewall"), ("antivirus", "Virus scan"),
                         ("antimalware", "Spyware check")]),
-        ("Hosting", [("website", "My website"), ("server", "Minecraft server")]),
+        ("Hosting", [("website", "My website"), ("server", "Minecraft server"),
+                     ("backups", "Backups")]),
         ("Minecraft", [("minecraft", "Plugins"), ("players", "Players"),
                        ("moderation", "Moderation")]),
     )
 
-    def __init__(self):
+    def __init__(self, start_pages=()):
         super().__init__()
         self.title("m73mz - Easy Computer Care")
         self.geometry("1160x820")
         self.minsize(1000, 700)
         self.configure(bg=BG)
         make_styles(self)
-        self.findings = {"virus": None, "spyware": None, "website": "off"}
+        self.findings = {"virus": None, "virus_at": None, "spyware": None,
+                         "spyware_at": None, "website": "off"}
 
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
@@ -3323,6 +3951,7 @@ class App(tk.Tk):
         self.pages = {
             "home": HomePage(self.content, self),
             "security": SecurityPage(self.content, self),
+            "schedule": SchedulePage(self.content, self),
             "firewall": FirewallPage(self.content, self),
             "antivirus": AntivirusPage(self.content, self),
             "antimalware": AntimalwarePage(self.content, self),
@@ -3331,11 +3960,30 @@ class App(tk.Tk):
             "minecraft": MinecraftPage(self.content, self),
             "players": PlayersPage(self.content, self),
             "moderation": ModerationPage(self.content, self),
+            "backups": BackupsPage(self.content, self),
         }
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
         self.show_page("home")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(20000, self._schedule_tick)
+        if start_pages:
+            self.after(700, lambda: self._start_pages(start_pages))
+
+    def _start_pages(self, keys):
+        """Start the website or the Minecraft server straight away, as the login entry asked."""
+        for key in keys:
+            page = self.pages.get(key)
+            if page is not None and not page.server.running:
+                page.start()
+        self.pages["home"].refresh()
+
+    def _schedule_tick(self):
+        """Every minute: let the Schedule page run whatever is due."""
+        try:
+            self.pages["schedule"].tick()
+        finally:
+            self.after(60000, self._schedule_tick)
 
     def show_page(self, key):
         for k, page in self.pages.items():
@@ -3353,8 +4001,29 @@ class App(tk.Tk):
         self.destroy()
 
 
+def run_schedule_cli(argv):
+    """The no-window mode the background timer runs: do what the schedule says, print, exit."""
+    def say(line):
+        print(line, flush=True)
+
+    print(f"m73mz schedule — {be.format_time(time.time())}")
+    results = be.run_schedule_now(say)
+    if not results:
+        return 0
+    for job in be.SCHEDULE_JOB_ORDER:
+        entry = results.get(job)
+        if entry:
+            print(f"{be.SCHEDULE_JOB_NAMES[job]}: {'ok' if entry['ok'] else 'needs a look'} — "
+                  f"{entry['detail']}", flush=True)
+    state = be.read_schedule()
+    print(be.describe_next_run(state), flush=True)
+    return 0 if all(entry.get("ok") for entry in results.values()) else 1
+
+
 def main():
-    App().mainloop()
+    if "--run-schedule" in sys.argv[1:]:
+        raise SystemExit(run_schedule_cli(sys.argv[1:]))
+    App(start_pages=be.autostart_pages()).mainloop()
 
 
 if __name__ == "__main__":

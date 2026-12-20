@@ -23,9 +23,12 @@ jobs:
           xvfb-run -a python3 -c "
           import os, tempfile, m73mz, backend
           backend.CONFIG_DIR = os.path.join(tempfile.mkdtemp(), 'config')
+          backend.AUTOSTART_DIR = os.path.join(tempfile.mkdtemp(), 'autostart')
+          backend.latest_release = lambda emit=None: {'version': '1.0.0', 'date': '', 'page': '',
+                                                      'deb_url': '', 'deb_name': ''}
           app = m73mz.App()
           app.update()
-          for key in ('security', 'firewall', 'antivirus', 'antimalware', 'website', 'server', 'minecraft', 'players', 'moderation', 'home'):
+          for key in ('security', 'schedule', 'firewall', 'antivirus', 'antimalware', 'website', 'server', 'backups', 'minecraft', 'players', 'moderation', 'home'):
               app.show_page(key)
               app.update()
           plugins = app.pages['minecraft']
@@ -40,6 +43,47 @@ jobs:
           assert security.integrity_var.get(), 'the file integrity card explains itself'
           security._show_results([{'key': 'firewall', 'title': 'Firewall', 'status': 'pass',
                                    'detail': 'On.'}])
+          app.update()
+          home = app.pages['home']
+          home._updates_checked({'current': '1.0.0', 'latest': '1.2.0', 'date': '2026-12-20T10:11:12Z',
+                                 'page': '', 'deb_url': 'https://example.test/m73mz.deb',
+                                 'deb_name': 'm73mz.deb', 'newer': True,
+                                 'checked_at': 0.0, 'from_cache': False})
+          assert '1.0.0' in home.update_var.get() and '1.2.0' in home.update_var.get(), home.update_var.get()
+          assert '20 December 2026' in home.update_var.get(), home.update_var.get()
+          assert home.update_download_btn.instate(['!disabled']), 'a newer version can be downloaded'
+          home._updates_checked({'current': '1.0.0', 'latest': '1.0.0', 'date': '', 'page': '',
+                                 'deb_url': '', 'deb_name': '', 'newer': False,
+                                 'checked_at': 0.0, 'from_cache': True})
+          assert home.update_download_btn.instate(['disabled']), 'nothing to download when up to date'
+          for page, panel in (('home', home.storage), ('website', website.storage),
+                              ('server', app.pages['server'].storage)):
+              report = backend.storage_report(tempfile.gettempdir())
+              roomy = dict(report, low=False, free=200 * 1024 ** 3, total=1000 * 1024 ** 3,
+                           percent=20.0, free_text='200.0 GB', total_text='1000.0 GB')
+              panel._show(roomy)
+              assert panel.text_var.get(), page + ' storage panel says how much space is free'
+              assert panel.badge.cget('text') == 'Space is fine', panel.badge.cget('text')
+              panel._show(dict(roomy, low=True, free=1024 ** 3, free_text='1.0 GB'))
+              assert panel.badge.cget('text') == 'Space is low', panel.badge.cget('text')
+              assert panel.text.cget('fg') == m73mz.AMBER, 'a low disk is warned in amber'
+              panel._show(roomy)
+          home.autostart_var.set(True)
+          home.save_autostart()
+          assert os.path.isfile(backend.autostart_desktop_file()), 'the login entry is written'
+          assert home.autostart_note.cget('text').startswith('m73mz opens by itself'), \
+              home.autostart_note.cget('text')
+          assert home._autostart_boxes[0].instate(['!disabled']), \
+              'the server options can be ticked while autostart is on'
+          home.autostart_website_var.set(True)
+          home.autostart_server_var.set(True)
+          home.save_autostart()
+          entry = open(backend.autostart_desktop_file()).read()
+          assert '--start-website' in entry and '--start-server' in entry, entry
+          home.autostart_var.set(False)
+          home.save_autostart()
+          assert not os.path.isfile(backend.autostart_desktop_file()), 'the login entry is removed'
+          assert home._autostart_boxes[0].instate(['disabled']), 'the server options are greyed out'
           app.update()
           print('window ok')
           app._on_close()
@@ -472,6 +516,79 @@ jobs:
           print('security checkup ok, score', score)
           "
 
+      - name: Test the update check
+        run: |
+          python3 - <<'PY'
+          import json, os, tempfile, time, backend
+
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+          backend.APP_VERSION = '1.0.0'
+
+          assert backend.version_numbers('v1.2.0') == (1, 2, 0), backend.version_numbers('v1.2.0')
+          assert backend.is_newer('1.2.0', '1.0.0') is True
+          assert backend.is_newer('v1.2.0', '1.0.0') is True
+          assert backend.is_newer('1.0.0', '1.0.0') is False
+          assert backend.is_newer('1.10', '1.9') is True
+          assert backend.is_newer('1.9.1', '1.10') is False
+          assert backend.is_newer('', '1.0.0') is False
+          assert backend.release_date('2026-12-20T10:11:12Z') == '20 December 2026'
+          assert backend.release_date('nonsense') == ''
+
+          # The first check asks GitHub and remembers the answer for a day.
+          asked = []
+
+          def fake_release(emit=None):
+              asked.append(time.time())
+              return {'version': '1.2.0', 'date': '2026-12-20T10:11:12Z',
+                      'page': 'https://github.com/orbit-cyber/m73mz/releases/tag/v1.2.0',
+                      'deb_url': 'https://example.test/m73mz_1.2.0_all.deb',
+                      'deb_name': 'm73mz_1.2.0_all.deb'}
+
+          backend.latest_release = fake_release
+          first = backend.check_for_update()
+          assert first['current'] == '1.0.0', first
+          assert first['latest'] == '1.2.0' and first['newer'] is True, first
+          assert first['from_cache'] is False, first
+          assert len(asked) == 1, asked
+
+          # A second look the same day uses the saved answer.
+          second = backend.check_for_update()
+          assert second['from_cache'] is True and len(asked) == 1, (second, asked)
+          assert second['newer'] is True and second['latest'] == '1.2.0', second
+
+          # Pressing the button asks again.
+          backend.check_for_update(force=True)
+          assert len(asked) == 2, asked
+
+          # A day later the saved answer is too old.
+          saved = backend.read_update_cache()
+          saved['time'] = time.time() - backend.UPDATE_CHECK_SECONDS - 60
+          backend.save_update_cache(saved)
+          backend.check_for_update()
+          assert len(asked) == 3, asked
+
+          # A release older than this copy is not an update.
+          backend.latest_release = lambda emit=None: {'version': '0.9', 'date': '', 'page': '',
+                                                      'deb_url': '', 'deb_name': ''}
+          older = backend.check_for_update(force=True)
+          assert older['newer'] is False, older
+
+          downloaded = {}
+          backend._download = lambda url, path, emit, progress=None: downloaded.update(
+              {'url': url, 'path': path})
+          path = backend.download_update('https://example.test/m73mz_1.2.0_all.deb',
+                                         'm73mz_1.2.0_all.deb')
+          assert downloaded['url'] == 'https://example.test/m73mz_1.2.0_all.deb', downloaded
+          assert path.endswith(os.path.join('Downloads', 'm73mz_1.2.0_all.deb')), path
+          try:
+              backend.download_update('', '')
+              raise AssertionError('expected an error without an installer file')
+          except RuntimeError as exc:
+              assert 'installer file' in str(exc), exc
+          print('update check ok')
+          PY
+
       - name: Test the hosting firewall preset
         run: |
           python3 -c "
@@ -769,6 +886,337 @@ jobs:
               assert match.group('host') == '127.0.0.1', match.group('host')
           print('website access log ok')
           PY
+
+      - name: Test the backups
+        run: |
+          python3 -c "
+          import os, tarfile, tempfile, time, backend
+
+          work = tempfile.mkdtemp()
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(os.path.join(server, 'world'))
+          open(os.path.join(site, 'index.html'), 'w').write('home page')
+          open(os.path.join(server, 'server.properties'), 'w').write('motd=hi\n')
+          open(os.path.join(server, 'world', 'level.dat'), 'w').write('world')
+
+          assert backend.list_backups() == []
+
+          path = backend.create_backup(site, server, print)
+          assert os.path.isfile(path), path
+          name = os.path.basename(path)
+          assert name.startswith('m73mz-backup-') and name.endswith('.tar.gz'), name
+          assert backend.backup_folder() == backend.BACKUP_DIR
+
+          items = backend.list_backups()
+          assert len(items) == 1 and items[0]['path'] == path, items
+          assert items[0]['created'] and items[0]['size'] > 0, items[0]
+          assert items[0]['size_text'].endswith(('B', 'KB', 'MB')), items[0]['size_text']
+
+          with tarfile.open(path) as tar:
+              names = tar.getnames()
+          assert 'website/index.html' in names, names
+          assert 'minecraft/server.properties' in names, names
+          assert 'minecraft/world/level.dat' in names, names
+          manifest = backend.read_backup_manifest(path)
+          assert manifest['website'] == os.path.abspath(site), manifest
+          assert manifest['minecraft'] == os.path.abspath(server), manifest
+
+          log = backend.read_action_log()
+          assert log[0]['action'] == 'backup', log[0]
+          assert name in log[0]['detail'], log[0]
+
+          # Restoring puts both folders back, using the paths recorded in the backup.
+          open(os.path.join(site, 'index.html'), 'w').write('broken page')
+          os.remove(os.path.join(server, 'world', 'level.dat'))
+          counts = backend.restore_backup(path, None, None, print)
+          assert counts == {'website': 1, 'minecraft': 2}, counts
+          assert open(os.path.join(site, 'index.html')).read() == 'home page'
+          assert os.path.isfile(os.path.join(server, 'world', 'level.dat'))
+          assert backend.read_action_log()[0]['action'] == 'restore'
+
+          # Only the five newest backups are kept.
+          made = [path]
+          for _step in range(6):
+              time.sleep(1.05)
+              made.append(backend.create_backup(site, server, print))
+          items = backend.list_backups()
+          assert len(items) == backend.BACKUP_KEEP == 5, len(items)
+          kept = {item['path'] for item in items}
+          assert kept == set(made[-5:]), sorted(kept)
+          assert not os.path.exists(made[0]), 'the oldest backup should have been removed'
+
+          # Nothing to save is said plainly instead of writing an empty file.
+          empty = tempfile.mkdtemp()
+          try:
+              backend.create_backup(os.path.join(empty, 'no-site'),
+                                    os.path.join(empty, 'no-server'), print)
+              raise AssertionError('expected RuntimeError')
+          except RuntimeError as exc:
+              assert 'no website folder' in str(exc), exc
+          print('backups ok')
+          "
+
+      - name: Test the storage panel
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+          folder = tempfile.mkdtemp()
+          open(os.path.join(folder, 'page.html'), 'w').write('x' * 2048)
+
+          report = backend.storage_report(folder)
+          assert report['free'] > 0 and report['total'] >= report['free'], report
+          assert report['folder_size'] == 2048, report['folder_size']
+          assert report['exists'], report
+          assert report['low'] == backend.storage_is_low(report['free'], report['total'])
+          text = backend.describe_storage(report)
+          assert 'free of' in text and 'This folder takes up 2.0 KB' in text, text
+          assert backend.format_size(2048) == '2.0 KB', backend.format_size(2048)
+          assert backend.format_size(512) == '512 B', backend.format_size(512)
+
+          # A folder that is not there yet still names the disk it will go on.
+          missing = backend.storage_report(os.path.join(folder, 'not-there'))
+          assert not missing['exists'] and missing['folder_size'] == 0, missing
+          assert 'no folder at' in backend.describe_storage(missing)
+
+          # Less than 2 GB left, or less than ten percent of the disk, is a warning.
+          assert backend.storage_is_low(1024 ** 3, 200 * 1024 ** 3)
+          assert backend.storage_is_low(20 * 1024 ** 3, 200 * 1024 ** 3)
+          assert not backend.storage_is_low(30 * 1024 ** 3, 200 * 1024 ** 3)
+          low = dict(report, low=True, free=1024 ** 3, free_text='1.0 GB')
+          assert 'Less than 2 GB' in backend.describe_storage(low)
+          tenth = dict(report, low=True, percent=5.0)
+          assert 'Less than a tenth' in backend.describe_storage(tenth)
+          print('storage panel ok')
+          "
+
+      - name: Test the schedule
+        run: |
+          python3 -c "
+          import datetime, json, os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(server)
+          open(os.path.join(site, 'index.html'), 'w').write('hello')
+
+          # Off to begin with.
+          state = backend.read_schedule()
+          assert state['enabled'] is False, state
+          assert backend.schedule_next_run(state) is None
+          assert backend.schedule_due(state) is False
+          assert backend.describe_next_run(state).startswith('Off'), backend.describe_next_run(state)
+          assert backend.schedule_jobs(state) == ['scan', 'checkup', 'backup'], state['jobs']
+
+          # A time has to look like a time.
+          for bad in ('', '3', '25:00', '03:60', 'noon'):
+              try:
+                  backend.parse_schedule_time(bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+          assert backend.parse_schedule_time('03:30') == (3, 30)
+          assert backend.parse_schedule_time(' 7:05 ') == (7, 5)
+
+          # Wednesday 20 May 2026, 10:00.
+          now = datetime.datetime(2026, 5, 20, 10, 0, 0)
+          assert now.weekday() == 2
+
+          state.update(enabled=True, frequency='daily', time='03:00')
+          assert backend.schedule_next_run(state, now) == \
+              datetime.datetime(2026, 5, 21, 3, 0), backend.schedule_next_run(state, now)
+          state['time'] = '11:30'
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 20, 11, 30)
+          assert 'today at 11:30' in backend.describe_next_run(state, now)
+
+          state.update(frequency='weekly', weekday=0, time='03:00')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 25, 3, 0), \
+              backend.schedule_next_run(state, now)
+          assert 'Monday' in backend.describe_next_run(state, now)
+          state.update(weekday=2, time='12:00')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 27, 12, 0)
+
+          # Nothing ticked means nothing runs.
+          state.update(jobs={job: False for job in backend.SCHEDULE_JOB_ORDER})
+          assert backend.schedule_next_run(state, now) is None
+          assert backend.schedule_due(state, now) is False
+          assert 'nothing is ticked' in backend.describe_next_run(state, now).lower()
+
+          # Saving stores when it will next run; being due depends on that moment.
+          state = backend.default_schedule()
+          state.update(enabled=True, frequency='daily', time='03:00')
+          backend.save_schedule(state, now)
+          assert backend.read_schedule()['next'] == '2026-05-21T03:00:00', backend.read_schedule()
+          assert backend.schedule_due(state, now) is False
+          assert backend.schedule_due(state, datetime.datetime(2026, 5, 21, 3, 0, 30)) is True
+
+          # Each job reports in plain words and a failure does not stop the rest.
+          backend.scan = lambda paths, emit, quarantine=False: 1
+          backend.security_checkup = lambda server_folder=None, site_folder=None, emit=None: [
+              {'key': 'a', 'title': 'Firewall', 'status': 'pass', 'detail': 'on', 'fix': None},
+              {'key': 'b', 'title': 'Updates', 'status': 'fail', 'detail': '2 waiting', 'fix': None}]
+          results = backend.run_scheduled_jobs(['scan', 'checkup'], site, server)
+          assert results['scan']['ok'] is True, results['scan']
+          assert 'moved to a safe place' in results['scan']['detail'], results['scan']
+          assert results['checkup']['ok'] is False, results['checkup']
+          assert 'Updates' in results['checkup']['detail'], results['checkup']
+          assert all(entry['when'] for entry in results.values()), results
+
+          # A job whose tool is missing is reported, and the others still run.
+          def boom(_paths, _emit, quarantine=False):
+              raise RuntimeError('clamscan is not installed')
+          backend.scan = boom
+          results = backend.run_scheduled_jobs(['scan', 'backup'], site, server)
+          assert results['scan']['ok'] is False
+          assert 'clamscan is not installed' in results['scan']['detail'], results['scan']
+          assert results['backup']['ok'] is True, results['backup']
+          assert results['backup']['detail'].startswith('Saved m73mz-backup-'), results['backup']
+          assert len(backend.list_backups()) == 1
+
+          # Recording a run keeps the result and moves the next run on.
+          state = backend.read_schedule()
+          backend.record_schedule_run(state, results, now)
+          saved = backend.read_schedule()
+          assert saved['last']['backup']['detail'] == results['backup']['detail'], saved['last']
+          assert saved['next'] == '2026-05-21T03:00:00', saved['next']
+
+          # The timer's units say what to run and when.
+          state = backend.read_schedule()
+          state.update(enabled=True, frequency='daily', time='03:30')
+          service, timer = backend.timer_units(state)
+          assert 'OnCalendar=*-*-* 03:30:00' in timer, timer
+          assert 'ExecStart=' in service and '--run-schedule' in service, service
+          assert 'Persistent=true' in timer, timer
+          state.update(frequency='weekly', weekday=0, time='21:15')
+          _service, timer = backend.timer_units(state)
+          assert 'OnCalendar=Mon *-*-* 21:15:00' in timer, timer
+
+          # The no-window mode runs only when the time has come.
+          state = backend.read_schedule()
+          state.update(enabled=True, frequency='daily', time='03:00', jobs={'scan': True,
+                      'checkup': False, 'backup': True})
+          backend.save_schedule(state, now)
+          assert backend.run_schedule_now(print, now) == {}
+          state = backend.read_schedule()
+          state['next'] = '2020-01-01T00:00:00'
+          backend.write_schedule(state)
+          ran = backend.run_schedule_now(print, now)
+          assert set(ran) == {'scan', 'backup'}, ran
+          assert backend.read_schedule()['next'] != '2020-01-01T00:00:00'
+
+          # A damaged settings file falls back to off instead of crashing.
+          open(backend.schedule_file(), 'w').write('not json at all')
+          assert backend.read_schedule()['enabled'] is False
+          open(backend.schedule_file(), 'w').write(json.dumps({'enabled': 'yes',
+                                                               'frequency': 'hourly',
+                                                               'time': '99:99',
+                                                               'weekday': 42}))
+          fallback = backend.read_schedule()
+          assert fallback['enabled'] is True, fallback
+          assert fallback['frequency'] == 'weekly', fallback
+          assert fallback['time'] == '03:00', fallback
+          assert fallback['weekday'] == 0, fallback
+          print('schedule ok')
+          "
+
+      - name: Test starting m73mz with the computer
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+
+          assert backend.AUTOSTART_DESKTOP == 'm73mz.desktop'
+          default_path = backend.autostart_desktop_file()
+          assert default_path.endswith(os.path.join('.config', 'autostart', 'm73mz.desktop')), default_path
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.AUTOSTART_DIR = os.path.join(work, 'autostart')
+
+          # Off to begin with: no saved choice, no login entry.
+          state = backend.read_autostart()
+          assert state == {'enabled': False, 'website': False, 'server': False}, state
+          assert not os.path.exists(backend.autostart_desktop_file())
+          assert backend.describe_autostart(state).startswith('m73mz opens only when'), \
+              backend.describe_autostart(state)
+
+          # Switching it on writes the login entry, with no flags yet.
+          state['enabled'] = True
+          backend.save_autostart(state)
+          assert os.path.isfile(backend.autostart_desktop_file())
+          entry = open(backend.autostart_desktop_file()).read()
+          assert entry.startswith('[Desktop Entry]'), entry
+          assert 'Exec=' in entry and 'm73mz.py' in entry, entry
+          assert '--start-website' not in entry and '--start-server' not in entry, entry
+
+          # Each option adds its own flag to the entry.
+          state.update(website=True, server=True)
+          backend.save_autostart(state)
+          entry = open(backend.autostart_desktop_file()).read()
+          exec_line = [line for line in entry.splitlines() if line.startswith('Exec=')][0]
+          assert '--start-website' in exec_line and '--start-server' in exec_line, exec_line
+          assert backend.autostart_pages(['--start-website', '--start-server']) == ['website', 'server']
+          assert backend.autostart_pages(['--start-server']) == ['server']
+          assert backend.autostart_pages([]) == []
+          assert backend.autostart_pages(['--run-schedule']) == []
+
+          # The choice is remembered across restarts and reads in plain words.
+          saved = backend.read_autostart()
+          assert saved == {'enabled': True, 'website': True, 'server': True}, saved
+          assert 'your website' in backend.describe_autostart(saved)
+          assert 'Minecraft server' in backend.describe_autostart(saved)
+
+          # Switching it off removes the entry but keeps the ticks for next time.
+          state['enabled'] = False
+          backend.save_autostart(state)
+          assert not os.path.exists(backend.autostart_desktop_file())
+          assert backend.read_autostart()['website'] is True
+
+          # A damaged settings file falls back to off instead of crashing.
+          open(backend.autostart_config_file(), 'w').write('not json at all')
+          assert backend.read_autostart() == {'enabled': False, 'website': False, 'server': False}
+          print('autostart ok')
+          "
+
+      - name: Test the helper report
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+          results = [
+              {'key': 'firewall', 'title': 'Firewall', 'status': 'pass',
+               'detail': 'The firewall is on.', 'fix': None},
+              {'key': 'rcon', 'title': 'Minecraft RCON', 'status': 'fail',
+               'detail': 'RCON is on.', 'fix': None},
+          ]
+          backups = [{'name': 'm73mz-backup-2026-01-01-100000.tar.gz',
+                      'created': '2026-01-01 10:00', 'size_text': '2 MB'}]
+          now = 1767225600
+          text = backend.security_report_text(
+              results, {'virus': 'clean', 'virus_at': now, 'spyware': None}, backups, now)
+          assert 'Score: 50 / 100' in text, text
+          assert 'Date: ' in text, text
+          assert '[Pass] Firewall: The firewall is on.' in text, text
+          assert '[Fail] Minecraft RCON: RCON is on.' in text, text
+          assert 'Virus scan: No viruses were found' in text, text
+          assert 'Spyware check: Not run since the app was opened.' in text, text
+          assert 'm73mz-backup-2026-01-01-100000.tar.gz' in text, text
+          empty = backend.security_report_text([], {}, [], now)
+          assert 'Checkup has not been run yet.' in empty, empty
+          assert 'Backups: there are none yet.' in empty, empty
+          folder = tempfile.mkdtemp()
+          path = backend.save_security_report(results, {}, backups, folder=folder, now=now)
+          assert path.startswith(folder) and os.path.basename(path).startswith('m73mz-report-'), path
+          assert open(path, encoding='utf-8').read() == text
+          again = backend.save_security_report(results, {}, backups, folder=folder, now=now)
+          assert again != path, again
+          print('helper report ok')
+          "
 
       - name: Build package
         run: sh build-deb.sh

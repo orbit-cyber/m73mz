@@ -17,11 +17,13 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import stat
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -2043,6 +2045,85 @@ def security_score(results):
     return int(round(100 * total / len(results)))
 
 
+# ------------------------------------------------------- sharing a report
+
+REPORT_NAME = "m73mz-report-{}.txt"
+RESULT_WORDS = {PASS: "Pass", WARN: "Warning", FAIL: "Fail"}
+SCAN_TITLES = {"virus": "Virus scan", "spyware": "Spyware check"}
+SCAN_WORDS = {
+    "virus": {"clean": "No viruses were found", "found": "Viruses were found"},
+    "spyware": {"clean": "Nothing suspicious was found",
+                "warn": "The check finished with warnings"},
+}
+
+
+def report_path(folder=None, now=None):
+    """Where a new report goes: the home folder, with the date and time in its name."""
+    home = os.path.expanduser(folder or "~")
+    stamp = time.strftime("%Y-%m-%d-%H%M",
+                         time.localtime(now if now is not None else time.time()))
+    path = os.path.join(home, REPORT_NAME.format(stamp))
+    counter = 2
+    while os.path.exists(path):
+        path = os.path.join(home, REPORT_NAME.format(f"{stamp}-{counter}"))
+        counter += 1
+    return path
+
+
+def _report_scan_line(kind, findings):
+    result = findings.get(kind)
+    text = SCAN_WORDS[kind].get(result, "Not run since the app was opened")
+    when = findings.get(kind + "_at")
+    if when:
+        text += f" (on {format_time(when)})"
+    return f"{SCAN_TITLES[kind]}: {text}."
+
+
+def security_report_text(results, findings, backups, now=None):
+    """The plain text of “Save a report”: what a helper needs to know, and no secrets.
+
+    Only these fields go in: the date, the score, the checks with their result and
+    explanation, the last scan summaries and the names, dates and sizes of the backups.
+    """
+    when = now if now is not None else time.time()
+    findings = findings or {}
+    lines = ["m73mz security report", f"Date: {format_time(when)}", ""]
+    lines.append(f"Score: {security_score(results)} / 100")
+    lines.append("")
+    lines.append("Checks:")
+    if not results:
+        lines.append("  The checkup has not been run yet.")
+    for item in results or []:
+        word = RESULT_WORDS.get(item.get("status"), "Unknown")
+        lines.append(f"  [{word}] {item.get('title', '')}: {item.get('detail', '')}")
+    lines.append("")
+    lines.append("Last scans:")
+    lines.append("  " + _report_scan_line("virus", findings))
+    lines.append("  " + _report_scan_line("spyware", findings))
+    lines.append("")
+    if backups:
+        lines.append(f"Backups ({len(backups)}):")
+        for backup in backups:
+            lines.append(f"  {backup['name']} — {backup['created']}, {backup['size_text']}")
+    else:
+        lines.append("Backups: there are none yet.")
+    lines.append("")
+    lines.append("This report is safe to send to a helper: it has no passwords, keys or "
+                 "tokens in it.")
+    return "\n".join(lines) + "\n"
+
+
+def save_security_report(results, findings, backups, folder=None, now=None):
+    """Write the report into the home folder and return where it was saved."""
+    path = report_path(folder, now)
+    text = security_report_text(results, findings, backups, now)
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(part, path)
+    return path
+
+
 # ------------------------------------------------------- file integrity
 
 INTEGRITY_FILE = "integrity.json"
@@ -2321,17 +2402,25 @@ def download_update(deb_url, deb_name="", emit=None, progress=None):
     download = emit if emit is not None else (lambda _line: None)
     _download(deb_url, target, download, progress=progress)
     download(f"Saved {target}")
-    log_action("update", f"Downloaded {name}")
     return target
+
+
+def _open_with_desktop(path, what):
+    opener = shutil.which("xdg-open") or shutil.which("gio")
+    if not opener:
+        raise RuntimeError(f"There is no program here to open a {what}.")
+    argv = [opener, path] if os.path.basename(opener) == "xdg-open" else [opener, "open", path]
+    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def open_folder(path):
     """Show a folder in the desktop's file manager."""
-    opener = shutil.which("xdg-open") or shutil.which("gio")
-    if not opener:
-        raise RuntimeError("There is no program here to open a folder.")
-    argv = [opener, path] if os.path.basename(opener) == "xdg-open" else [opener, "open", path]
-    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _open_with_desktop(path, "folder")
+
+
+def open_file(path):
+    """Open a file in the desktop's usual program for it (a text editor for a report)."""
+    _open_with_desktop(path, "file")
 
 
 # ---------------------------------------------------- intrusion blocking
@@ -2708,10 +2797,10 @@ def create_backup(site_folder, server_folder, emit, operator=None):
     os.makedirs(folder, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d-%H%M%S", time.localtime())
     path = os.path.join(folder, f"{BACKUP_PREFIX}{stamp}.tar.gz")
-    counter = 1
+    counter = 2
     while os.path.exists(path):
-        counter += 1
         path = os.path.join(folder, f"{BACKUP_PREFIX}{stamp}-{counter}.tar.gz")
+        counter += 1
 
     site = os.path.abspath(os.path.expanduser(site_folder)) if site_folder else ""
     server = os.path.abspath(os.path.expanduser(server_folder)) if server_folder else ""
@@ -2775,8 +2864,11 @@ def restore_backup(path, site_folder=None, server_folder=None, emit=None, operat
     say(f"Reading {path}")
     counts = {}
     with tempfile.TemporaryDirectory(prefix="m73mz-restore-") as work:
-        with tarfile.open(path, "r:gz") as tar:
-            tar.extractall(work, filter="data")
+        try:
+            with tarfile.open(path, "r:gz") as tar:
+                tar.extractall(work, filter="data")
+        except (OSError, tarfile.TarError) as exc:
+            raise RuntimeError(f"That backup cannot be read: {exc}") from exc
         for name, target in targets.items():
             source = os.path.join(work, name)
             if not os.path.isdir(source):
@@ -2791,10 +2883,526 @@ def restore_backup(path, site_folder=None, server_folder=None, emit=None, operat
             say(f"Putting {files} file(s) back into {target}…")
             shutil.copytree(source, target, dirs_exist_ok=True)
             counts[name] = files
-    total = sum(counts.values())
     detail = ", ".join(f"{counts[name]} {name} file(s)" for name in ("website", "minecraft")
                        if name in counts) or "nothing"
     say(f"Restored {os.path.basename(path)}: {detail}.")
     log_action("restore", f"{os.path.basename(path)} — {detail}", operator)
     return counts
+
+
+# -------------------------------------------------------------- storage
+
+LOW_SPACE_BYTES = 2 * 1024 ** 3
+LOW_SPACE_PERCENT = 10.0
+
+
+def format_size(size):
+    """Bytes in plain units: 512 B, 4.2 KB, 12.4 MB, 1.3 GB, 2.0 TB."""
+    size = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def storage_is_low(free, total):
+    """True when less than 2 GB remain or less than ten percent of the disk is left."""
+    return free < LOW_SPACE_BYTES or (total > 0 and free < total * LOW_SPACE_PERCENT / 100.0)
+
+
+def storage_report(folder):
+    """Free room on the disk holding a folder, and how much space that folder takes up.
+
+    A folder that is not there yet is looked up from its nearest parent that exists,
+    so the panel still says how much room is left on its disk.
+    """
+    path = os.path.abspath(os.path.expanduser(folder or "~"))
+    probe = path
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    try:
+        usage = shutil.disk_usage(probe)
+    except OSError as exc:
+        raise RuntimeError(f"The free space on the disk holding {path} could not be read: {exc}") from exc
+    exists = os.path.isdir(path)
+    size = _folder_size(path) if exists else 0
+    total = usage.total
+    free = usage.free
+    return {
+        "folder": path,
+        "exists": exists,
+        "free": free,
+        "total": total,
+        "percent": (free / total * 100.0) if total else 0.0,
+        "folder_size": size,
+        "low": storage_is_low(free, total),
+        "free_text": format_size(free),
+        "total_text": format_size(total),
+        "folder_text": format_size(size),
+    }
+
+
+def describe_storage(report):
+    """The storage report in plain words, for the storage panel."""
+    folder = report["folder"]
+    if report["exists"]:
+        text = (f"{report['free_text']} free of {report['total_text']} on the disk holding "
+                f"{folder} ({report['percent']:.0f}% free). This folder takes up "
+                f"{report['folder_text']}.")
+    else:
+        text = (f"There is no folder at {folder} yet. The disk holding it has "
+                f"{report['free_text']} free of {report['total_text']} "
+                f"({report['percent']:.0f}% free).")
+    if report["low"]:
+        if report["free"] < LOW_SPACE_BYTES:
+            text += " Less than 2 GB is left, so free some space soon."
+        else:
+            text += " Less than a tenth of the disk is left, so free some space soon."
+    return text
+
+
+# ------------------------------------------------------------- schedule
+
+SCHEDULE_FILE = "schedule.json"
+SCHEDULE_JOB_ORDER = ("scan", "checkup", "backup")
+SCHEDULE_JOB_NAMES = {"scan": "Virus scan", "checkup": "Security checkup", "backup": "Backup"}
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+WEEKDAY_UNITS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+SCHEDULE_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+TIMER_UNIT = "m73mz-schedule"
+SYSTEMD_USER_DIR = os.path.join(os.path.expanduser("~"), ".config", "systemd", "user")
+
+
+def schedule_file():
+    return os.path.join(CONFIG_DIR, SCHEDULE_FILE)
+
+
+def default_schedule():
+    return {
+        "enabled": False,
+        "frequency": "weekly",
+        "weekday": 0,
+        "time": "03:00",
+        "jobs": {job: True for job in SCHEDULE_JOB_ORDER},
+        "last": {},
+        "next": "",
+        "site_folder": "",
+        "server_folder": "",
+    }
+
+
+def parse_schedule_time(text):
+    """(hour, minute) from "HH:MM"; raises ValueError in plain words when it is not a time."""
+    match = SCHEDULE_TIME_RE.match(str(text or "").strip())
+    if not match:
+        raise ValueError("Please type the time as HH:MM, for example 03:30.")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if not 0 <= hour <= 23:
+        raise ValueError("The hour has to be between 00 and 23.")
+    if not 0 <= minute <= 59:
+        raise ValueError("The minutes have to be between 00 and 59.")
+    return hour, minute
+
+
+def read_schedule():
+    """The saved schedule, with defaults for anything missing or not understood."""
+    state = default_schedule()
+    try:
+        with open(schedule_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    state["enabled"] = bool(data.get("enabled"))
+    if data.get("frequency") in ("daily", "weekly"):
+        state["frequency"] = data["frequency"]
+    try:
+        weekday = int(data.get("weekday", 0))
+        if 0 <= weekday <= 6:
+            state["weekday"] = weekday
+    except (TypeError, ValueError):
+        pass
+    try:
+        parse_schedule_time(data.get("time"))
+        state["time"] = str(data["time"]).strip()
+    except ValueError:
+        pass
+    jobs = data.get("jobs")
+    if isinstance(jobs, dict):
+        state["jobs"] = {job: bool(jobs.get(job, True)) for job in SCHEDULE_JOB_ORDER}
+    last = data.get("last")
+    if isinstance(last, dict):
+        state["last"] = {job: entry for job, entry in last.items()
+                         if job in SCHEDULE_JOB_ORDER and isinstance(entry, dict)}
+    for key in ("next", "site_folder", "server_folder"):
+        if isinstance(data.get(key), str):
+            state[key] = data[key]
+    return state
+
+
+def write_schedule(state):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = schedule_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(part, schedule_file())
+
+
+def schedule_jobs(state):
+    """The ticked jobs, in the order they run."""
+    return [job for job in SCHEDULE_JOB_ORDER if state.get("jobs", {}).get(job)]
+
+
+def schedule_next_run(state, now=None):
+    """When the schedule runs next, as a datetime; None when it is switched off."""
+    if not state.get("enabled") or not schedule_jobs(state):
+        return None
+    try:
+        hour, minute = parse_schedule_time(state.get("time"))
+    except ValueError:
+        return None
+    now = now or datetime.datetime.now()
+    moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if state.get("frequency") == "daily":
+        return moment if moment > now else moment + datetime.timedelta(days=1)
+    try:
+        weekday = int(state.get("weekday", 0))
+    except (TypeError, ValueError):
+        weekday = 0
+    moment += datetime.timedelta(days=(weekday - now.weekday()) % 7)
+    if moment <= now:
+        moment += datetime.timedelta(days=7)
+    return moment
+
+
+def schedule_next_text(state, now=None):
+    """The next run as an ISO timestamp, or "" when nothing is scheduled."""
+    moment = schedule_next_run(state, now)
+    return moment.isoformat(timespec="seconds") if moment else ""
+
+
+def describe_next_run(state, now=None):
+    """When it runs next, in plain words, for the page and the status line."""
+    if not state.get("enabled"):
+        return "Automatic care is off."
+    if not schedule_jobs(state):
+        return "Off: nothing is ticked in “What it does”."
+    moment = schedule_next_run(state, now)
+    if moment is None:
+        return "Off: the time is not a valid time of day."
+    now = now or datetime.datetime.now()
+    days = (moment.date() - now.date()).days
+    if days == 0:
+        day = f"today at {moment:%H:%M}"
+    elif days == 1:
+        day = f"tomorrow at {moment:%H:%M}"
+    elif days < 7:
+        day = f"on {moment:%A} at {moment:%H:%M}"
+    else:
+        day = f"on {moment:%A} {moment.day} {moment:%B} at {moment:%H:%M}"
+    return f"Next run: {day}."
+
+
+def save_schedule(state, now=None):
+    """Store the settings and work out when the next run is."""
+    state["next"] = schedule_next_text(state, now)
+    write_schedule(state)
+    return state
+
+
+def schedule_due(state, now=None):
+    """True when the jobs are switched on and their time has come."""
+    if not state.get("enabled") or not schedule_jobs(state):
+        return False
+    text = state.get("next") or ""
+    if not text:
+        return False
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return moment <= (now or datetime.datetime.now())
+
+
+def record_schedule_run(state, results, now=None):
+    """Remember how each job went and work out the next run."""
+    last = dict(state.get("last") or {})
+    last.update(results or {})
+    state["last"] = last
+    return save_schedule(state, now)
+
+
+def _run_schedule_job(job, site_folder, server_folder, say):
+    """Run one job. Returns (worked, a sentence about how it went)."""
+    if job == "scan":
+        code = scan([os.path.expanduser("~")], say, quarantine=True)
+        if code == 0:
+            return True, "No viruses were found."
+        if code == 1:
+            return True, "Viruses were found and moved to a safe place."
+        return False, "The scan could not finish."
+    if job == "checkup":
+        results = security_checkup(server_folder, site_folder, say)
+        score = security_score(results)
+        failed = [item["title"] for item in results if item["status"] == FAIL]
+        warned = [item["title"] for item in results if item["status"] == WARN]
+        if failed:
+            return False, (f"Score {score} / 100. Needs a look: {', '.join(failed[:3])}.")
+        if warned:
+            return True, f"Score {score} / 100, with a warning about {', '.join(warned[:3])}."
+        return True, f"Score {score} / 100. Everything passed."
+    if job == "backup":
+        path = create_backup(site_folder, server_folder, say)
+        return True, f"Saved {os.path.basename(path)}."
+    raise ValueError(f"unknown scheduled job: {job}")
+
+
+def run_scheduled_jobs(jobs, site_folder, server_folder, emit=None):
+    """Run the given jobs now and return {job: {'when', 'ok', 'detail'}}."""
+    say = emit if emit is not None else (lambda _line: None)
+    results = {}
+    for job in SCHEDULE_JOB_ORDER:
+        if job not in jobs:
+            continue
+        say(f"Running the {SCHEDULE_JOB_NAMES[job].lower()}…")
+        try:
+            worked, detail = _run_schedule_job(job, site_folder, server_folder, say)
+        except Exception as exc:  # one job failing must not stop the others
+            worked, detail = False, f"It could not run: {exc}"
+        results[job] = {"when": format_time(time.time()), "ok": worked, "detail": detail}
+        say(f"{SCHEDULE_JOB_NAMES[job]}: {detail}")
+    return results
+
+
+def run_schedule_now(emit=None, now=None):
+    """Run the schedule if its time has come: what the app and the timer both call."""
+    say = emit if emit is not None else (lambda _line: None)
+    state = read_schedule()
+    if not schedule_due(state, now):
+        say("Nothing is due right now.")
+        return {}
+    jobs = schedule_jobs(state)
+    site = state.get("site_folder") or default_site_folder()
+    server = state.get("server_folder") or default_minecraft_folder()
+    results = run_scheduled_jobs(jobs, site, server, say)
+    record_schedule_run(state, results, now)
+    return results
+
+
+# ------------------------------------------------- schedule: systemd timer
+
+def timer_path(suffix):
+    return os.path.join(SYSTEMD_USER_DIR, f"{TIMER_UNIT}.{suffix}")
+
+
+def timer_installed():
+    """Whether the background timer that runs the schedule without the window is set up."""
+    return os.path.isfile(timer_path("timer"))
+
+
+def schedule_command():
+    """The command the timer runs: this app, in its no-window schedule mode."""
+    return f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))} --run-schedule"
+
+
+def timer_units(state):
+    """(service text, timer text) for the saved schedule."""
+    hour, minute = parse_schedule_time(state.get("time"))
+    if state.get("frequency") == "daily":
+        calendar = f"*-*-* {hour:02d}:{minute:02d}:00"
+    else:
+        try:
+            weekday = int(state.get("weekday", 0))
+        except (TypeError, ValueError):
+            weekday = 0
+        calendar = f"{WEEKDAY_UNITS[weekday % 7]} *-*-* {hour:02d}:{minute:02d}:00"
+    service = (
+        "[Unit]\n"
+        "Description=m73mz scheduled care\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"ExecStart={schedule_command()}\n"
+    )
+    timer = (
+        "[Unit]\n"
+        "Description=Run the m73mz schedule\n\n"
+        "[Timer]\n"
+        f"OnCalendar={calendar}\n"
+        "Persistent=true\n\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    return service, timer
+
+
+def _systemctl_user(args, emit=None):
+    systemctl = _require("systemctl", "systemd")
+    proc = run([systemctl, "--user", *args], timeout=60)
+    if emit is not None:
+        for line in ((proc.stdout or "") + (proc.stderr or "")).splitlines():
+            if line.strip():
+                emit(line.strip())
+    return proc.returncode
+
+
+def install_timer(state, emit=None):
+    """Write and switch on the systemd user timer that runs the schedule without the window."""
+    say = emit if emit is not None else (lambda _line: None)
+    if not state.get("enabled") or not schedule_jobs(state):
+        raise RuntimeError("Turn the schedule on and tick a job first, then the timer can be added.")
+    service, timer = timer_units(state)
+    os.makedirs(SYSTEMD_USER_DIR, exist_ok=True)
+    for suffix, text in (("service", service), ("timer", timer)):
+        path = timer_path(suffix)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        say(f"Wrote {path}")
+    _systemctl_user(["daemon-reload"], emit)
+    code = _systemctl_user(["enable", "--now", f"{TIMER_UNIT}.timer"], emit)
+    if code != 0:
+        raise RuntimeError("The timer was written but systemd would not switch it on.")
+    say("The timer is on: the jobs also run while the window is closed and you are logged in.")
+    return timer
+
+
+def remove_timer(emit=None):
+    """Switch the background timer off and remove its files."""
+    say = emit if emit is not None else (lambda _line: None)
+    if has_tool("systemctl"):
+        _systemctl_user(["disable", "--now", f"{TIMER_UNIT}.timer"], emit)
+    for suffix in ("timer", "service"):
+        path = timer_path(suffix)
+        try:
+            os.remove(path)
+            say(f"Removed {path}")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            say(f"Could not remove {path}: {exc}")
+    if has_tool("systemctl"):
+        _systemctl_user(["daemon-reload"], emit)
+    say("The timer is off: the jobs run only while the window is open.")
+
+
+# ------------------------------------------------------------- autostart
+
+AUTOSTART_CONFIG = "autostart.json"
+AUTOSTART_DIR = os.path.join(os.path.expanduser("~"), ".config", "autostart")
+AUTOSTART_DESKTOP = "m73mz.desktop"
+AUTOSTART_FLAGS = (("website", "--start-website"), ("server", "--start-server"))
+
+
+def autostart_config_file():
+    return os.path.join(CONFIG_DIR, AUTOSTART_CONFIG)
+
+
+def autostart_desktop_file():
+    return os.path.join(AUTOSTART_DIR, AUTOSTART_DESKTOP)
+
+
+def default_autostart():
+    return {"enabled": False, "website": False, "server": False}
+
+
+def read_autostart():
+    """The saved choice; anything missing or not understood is off."""
+    state = default_autostart()
+    try:
+        with open(autostart_config_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    for key in state:
+        state[key] = bool(data.get(key))
+    return state
+
+
+def write_autostart(state):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = autostart_config_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(part, autostart_config_file())
+
+
+def _desktop_quote(text):
+    """One argument of a .desktop Exec line: the desktop quotes with double quotes."""
+    text = str(text).replace("%", "%%")
+    if not re.search(r"[\s\"'\\$`<>~|&;*?#()]", text):
+        return text
+    return '"' + re.sub(r'(["`$\\])', r"\\\1", text) + '"'
+
+
+def autostart_command(state):
+    """What the login entry runs: this app, with a flag for each thing to start."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "m73mz.py")
+    argv = [sys.executable, script]
+    for key, flag in AUTOSTART_FLAGS:
+        if state.get(key):
+            argv.append(flag)
+    return " ".join(_desktop_quote(part) for part in argv)
+
+
+def autostart_entry(state):
+    """The .desktop file that opens m73mz when the user logs in."""
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=m73mz\n"
+        "Comment=Easy computer care: firewall, virus scan, spyware check and website sharing\n"
+        f"Exec={autostart_command(state)}\n"
+        "Icon=security-high\n"
+        "Terminal=false\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+
+
+def save_autostart(state, emit=None):
+    """Remember the choice and add or remove the login entry in ~/.config/autostart."""
+    say = emit if emit is not None else (lambda _line: None)
+    state = {key: bool(state.get(key)) for key in default_autostart()}
+    write_autostart(state)
+    path = autostart_desktop_file()
+    if state["enabled"]:
+        os.makedirs(AUTOSTART_DIR, exist_ok=True)
+        part = path + ".part"
+        with open(part, "w", encoding="utf-8") as fh:
+            fh.write(autostart_entry(state))
+        os.replace(part, path)
+        say(f"Wrote {path}")
+    else:
+        try:
+            os.remove(path)
+            say(f"Removed {path}")
+        except FileNotFoundError:
+            say(f"There was no {path} to remove.")
+    say("It takes effect the next time you log in.")
+    return state
+
+
+def describe_autostart(state):
+    """The choice in plain words, for the setting on the Home page."""
+    if not state.get("enabled"):
+        return "m73mz opens only when you start it yourself."
+    extras = [text for key, text in (("website", "your website"),
+                                     ("server", "the Minecraft server"))
+              if state.get(key)]
+    text = "m73mz opens by itself when you log in"
+    if extras:
+        text += " and starts " + " and ".join(extras)
+    return text + ". It takes effect the next time you log in."
+
+
+def autostart_pages(argv=None):
+    """The pages to start straight away, from the flags on the command line."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    return [key for key, flag in AUTOSTART_FLAGS if flag in args]
+
 
