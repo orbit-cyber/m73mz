@@ -1275,8 +1275,8 @@ jobs:
           except ValueError:
               pass
 
-          def fetch(path, name=None, password=None):
-              request = urllib.request.Request('http://127.0.0.1:8766' + path)
+          def fetch(path, name=None, password=None, port=8766):
+              request = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path))
               if name is not None:
                   raw = ('%s:%s' % (name, password)).encode()
                   request.add_header('Authorization', 'Basic ' + base64.b64encode(raw).decode())
@@ -1314,8 +1314,8 @@ jobs:
           assert backend.website_settings()['no_listings'] is False
           assert not backend.website_is_protected()
           server.start(site, 8767, print)
-          assert fetch('/photos/').status == 200
-          assert 'X-Frame-Options' not in fetch('/').headers
+          assert fetch('/photos/', port=8767).status == 200
+          assert 'X-Frame-Options' not in fetch('/', port=8767).headers
           server.stop()
 
           # Locking the site to the home network binds it to that address only.
