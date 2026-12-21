@@ -1354,7 +1354,8 @@ jobs:
           # Our file is read last, so it wins over everything before it.
           with open(backend.FAIL2BAN_JAIL_FILE, 'w') as fh:
               fh.write('[sshd]\nenabled = true\n[m73mz-website]\nenabled = true\n')
-          assert backend.intrusion_jail_flags() == {'sshd': True, 'm73mz-website': True}
+          assert backend.intrusion_jail_flags() == {'sshd': True, 'm73mz-website': True}, \
+              backend.intrusion_jail_flags()
 
           text = backend._fail2ban_jail_text({'sshd': True, 'm73mz-website': False})
           assert '[m73mz-website]' in text and 'enabled = false' in text, text
@@ -1399,8 +1400,8 @@ jobs:
                                                    'ERROR: fail2ban is not running\n@@end\n')
           assert missing['installed'] is False and missing['running'] is False, missing
 
-          assert backend.check_ip(' 203.0.113.9 ') == '203.0.113.9'
-          assert backend.check_ip('2001:db8::1') == '2001:db8::1'
+          assert backend.check_ip(' 203.0.113.9 ') == '203.0.113.9', backend.check_ip(' 203.0.113.9 ')
+          assert backend.check_ip('2001:db8::1') == '2001:db8::1', backend.check_ip('2001:db8::1')
           for bad in ('', 'nope', '1.2.3'):
               try:
                   backend.check_ip(bad)
