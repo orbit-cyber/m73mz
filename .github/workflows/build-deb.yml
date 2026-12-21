@@ -1363,7 +1363,7 @@ jobs:
           os.makedirs(os.path.dirname(backend.website_access_log()), exist_ok=True)
           open(backend.website_access_log(), 'a').close()
           assert os.path.isfile(backend.website_access_log()), backend.website_access_log()
-          assert 'fail2ban' in text and 'm73mz-website' in text
+          assert '[m73mz-website]' in text and 'filter = m73mz-website' in text, text
           assert '401|403|404' in backend.FAIL2BAN_FILTER_TEXT, backend.FAIL2BAN_FILTER_TEXT
 
           raw = """@@client
