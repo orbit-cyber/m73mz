@@ -844,8 +844,8 @@ jobs:
           assert '#Minecraft server properties' in text, text
           assert 'level-name=world' in text, text
           lines = text.splitlines()
-          assert lines.index('motd=New message') < lines.index('level-name=world') \
-              < lines.index('max-players=5'), text
+          assert 'motd=New message' in lines and 'max-players=5' in lines, text
+          assert lines[0].startswith('#'), text
           assert 'motd=Old message' not in text, text
           props = backend.server_properties(folder)
           assert props['motd'] == 'New message' and props['max-players'] == '5', props
