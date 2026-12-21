@@ -76,6 +76,28 @@ jobs:
           server_page.memory_box.set('2 GB')
           server_page.save_memory()
           assert backend.server_memory() == 2
+          assert server_page.trouble_btn.cget('text') == 'What went wrong?'
+          assert server_page.trouble_lines_btn.cget('text') == 'Show the log lines'
+          assert server_page.trouble_lines_btn.instate(['disabled'])
+          server_page._show_trouble({
+              'available': True, 'log': '/tmp/latest.log',
+              'message': 'Something went wrong when the server stopped.',
+              'errors': ['java.lang.OutOfMemoryError: Java heap space'], 'warnings': [],
+              'last_lines': ['[12:00]: Closing Server'],
+              'suggestions': ['The server ran out of memory.'],
+              'lines': ['java.lang.OutOfMemoryError: Java heap space',
+                        '[12:00]: Closing Server'], 'alarming': True})
+          app.update()
+          assert server_page.trouble_var.get().startswith('Something went wrong'), \
+              server_page.trouble_var.get()
+          assert not server_page.trouble_lines_btn.instate(['disabled']), \
+              'the log lines can be shown after a check'
+          server_page.toggle_trouble_lines()
+          assert server_page.trouble_lines_btn.cget('text') == 'Hide the log lines'
+          assert 'OutOfMemoryError' in server_page.trouble_lines_text.get('1.0', 'end')
+          server_page.toggle_trouble_lines()
+          assert server_page.trouble_lines_btn.cget('text') == 'Show the log lines'
+          assert server_page.trouble_lines_btn.instate(['!disabled'])
           website = app.pages['website']
           website.set_status('Locked for the test.', 'ok', lock=True)
           assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
@@ -496,7 +518,7 @@ jobs:
 
           def fake_download(url, destination, emit, progress=None):
               downloaded.append(url)
-              open(destination, 'w').write('new ' + os.path.basename(destination))
+              open(destination, 'w').write('new ' + os.path.basename(url))
 
           backend._download = fake_download
           new = backend.update_plugin(folder, '1.21.1', 'P1', 'Example-1.0.jar', ignore)
@@ -2831,6 +2853,123 @@ jobs:
           print('server use card ok')
           app._on_close()
           "
+
+      - name: Test reading what went wrong from the log
+        run: |
+          python3 - <<'PY'
+          import gzip, os, tempfile, backend
+
+          def report_for(lines, name='latest.log', port=None):
+              folder = tempfile.mkdtemp()
+              logs = os.path.join(folder, 'logs')
+              os.makedirs(logs)
+              if port is not None:
+                  open(os.path.join(folder, 'server.properties'), 'w').write(
+                      f'server-port={port}\n')
+              path = os.path.join(logs, name)
+              if name.endswith('.gz'):
+                  with gzip.open(path, 'wt', encoding='utf-8') as fh:
+                      fh.write('\n'.join(lines) + '\n')
+              else:
+                  with open(path, 'w', encoding='utf-8') as fh:
+                      fh.write('\n'.join(lines) + '\n')
+              return folder, path, backend.server_log_trouble(folder)
+
+          # A healthy stop has nothing alarming, but the last lines can still be shown.
+          healthy = ['[12:00:00 INFO]: Starting minecraft server version 1.21.4',
+                     '[12:00:01 INFO]: Done (2.1s)! For help, type "help"',
+                     '[12:05:00 INFO]: Stopping the server',
+                     '[12:05:00 INFO]: Saving worlds',
+                     '[12:05:00 INFO]: Closing Server']
+          folder, path, report = report_for(healthy)
+          assert report['available'] is True and report['log'] == path, report
+          assert report['alarming'] is False, report
+          assert report['errors'] == [] and report['warnings'] == [], report
+          assert report['suggestions'] == [], report
+          assert report['last_lines'] == healthy[-5:], report
+          assert 'Nothing alarming' in report['message'], report['message']
+          assert report['lines'] == healthy[-5:], report
+
+          # Out of memory: the error lines, the last lines and a matching suggestion.
+          broken = ['[12:00:00 INFO]: Starting minecraft server version 1.21.4',
+                    '[12:00:01 ERROR]: Encountered an unexpected exception',
+                    'java.lang.OutOfMemoryError: Java heap space',
+                    '\tat net.minecraft.server.MinecraftServer.run(MinecraftServer.java:1)',
+                    '[12:00:02 WARN]: Could not keep up',
+                    '[12:00:03 INFO]: Stopping server',
+                    '[12:00:03 INFO]: Saving worlds',
+                    '[12:00:03 INFO]: Closing Server']
+          folder, path, report = report_for(broken)
+          assert report['alarming'] is True and report['available'] is True, report
+          assert any('ERROR' in line for line in report['errors']), report['errors']
+          assert any('OutOfMemoryError' in line for line in report['errors']), report['errors']
+          assert any('Could not keep up' in line for line in report['warnings']), report['warnings']
+          assert report['last_lines'] == broken[-5:], report
+          assert any('ran out of memory' in text for text in report['suggestions']), report
+          assert 'Something went wrong' in report['message'], report['message']
+          assert 'Error lines:' in report['message'], report['message']
+          assert 'Severe warning lines:' in report['message'], report['message']
+          assert 'The last lines before it stopped:' in report['message'], report['message']
+          assert 'What to try:' in report['message'], report['message']
+          assert any('OutOfMemoryError' in line for line in report['lines']), report['lines']
+
+          # The port is already in use, and its number is named in the suggestion.
+          lines = ['[12:00:00 ERROR]: Failed to start the minecraft server',
+                   'java.net.BindException: Address already in use',
+                   '\tat sun.nio.ch.Net.bind0(Native Method)']
+          folder, path, report = report_for(lines, port=25570)
+          assert any('25570' in text and 'already using' in text
+                     for text in report['suggestions']), report
+
+          # The wrong Java version.
+          lines = ['[12:00:00 ERROR]: Failed to start the minecraft server',
+                   'java.lang.UnsupportedClassVersionError: net/minecraft/server/Main has been '
+                   'compiled by a more recent version of the Java Runtime (class file version '
+                   '65.0)']
+          folder, path, report = report_for(lines)
+          assert any('newer Java version' in text for text in report['suggestions']), report
+
+          # A plugin that failed to load.
+          lines = ['[12:00:00 ERROR]: Error occurred while enabling Foo v1.0 (Is it up to date?)',
+                   'java.lang.NoClassDefFoundError: org/bukkit/event/Listener']
+          folder, path, report = report_for(lines)
+          assert any('plugin' in text.lower() for text in report['suggestions']), report
+
+          # A damaged world.
+          lines = ['[12:00:00 ERROR]: Encountered an unexpected exception',
+                   'java.io.StreamCorruptedException: invalid stream header: 00000000',
+                   'java.io.IOException: could not read world/region/r.0.0.mca']
+          folder, path, report = report_for(lines)
+          assert any('world file looks damaged' in text for text in report['suggestions']), report
+
+          # The newest log file is read, not an older one, and a zipped log is read too.
+          folder = tempfile.mkdtemp()
+          logs = os.path.join(folder, 'logs')
+          os.makedirs(logs)
+          old = os.path.join(logs, '2026-01-01-1.log.gz')
+          with gzip.open(old, 'wt', encoding='utf-8') as fh:
+              fh.write('java.lang.OutOfMemoryError: Java heap space\n')
+          os.utime(old, (1000, 1000))
+          latest = os.path.join(logs, 'latest.log')
+          open(latest, 'w').write('[12:00:00 INFO]: Closing Server\n')
+          os.utime(latest, (2000, 2000))
+          assert backend.newest_server_log(folder) == latest
+          report = backend.server_log_trouble(folder)
+          assert report['log'] == latest and report['alarming'] is False, report
+          os.remove(latest)
+          assert backend.newest_server_log(folder) == old
+          report = backend.server_log_trouble(folder)
+          assert report['log'] == old and report['alarming'] is True, report
+          assert any('ran out of memory' in text for text in report['suggestions']), report
+
+          # A server folder with no logs is said plainly.
+          empty = tempfile.mkdtemp()
+          assert backend.newest_server_log(empty) == ''
+          report = backend.server_log_trouble(empty)
+          assert report['available'] is False and report['alarming'] is False, report
+          assert 'No log file was found' in report['message'], report
+          print('server log trouble ok')
+          PY
 
       - name: Test the Minecraft server command shortcuts
         run: |
