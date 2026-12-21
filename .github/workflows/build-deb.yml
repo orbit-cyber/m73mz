@@ -1165,7 +1165,7 @@ jobs:
               backend.download_update('', '')
               raise AssertionError('expected an error without an installer file')
           except RuntimeError as exc:
-              assert 'installer file' in str(exc), exc
+              assert '.deb file' in str(exc), exc
           print('update check ok')
           PY
 
