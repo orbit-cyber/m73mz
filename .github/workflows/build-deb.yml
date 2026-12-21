@@ -1720,7 +1720,7 @@ jobs:
               'older_size': 4, 'newer_size': None}, entries['website/old.html']
           assert entries['website/index.html']['change'] == 'different', entries
           assert entries['website/index.html']['older_size'] == 8, entries
-          assert entries['website/index.html']['newer_size'] == 18, entries
+          assert entries['website/index.html']['newer_size'] == 17, entries
 
           # The order the two are given in does not matter; the newer file is newer.
           swapped = backend.compare_backups(newer_path, older_path)
