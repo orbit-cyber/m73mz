@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import datetime
 import functools
+import gzip
 import getpass
 import hashlib
 import hmac
@@ -164,6 +165,48 @@ def _rule_action(action):
 
 def firewall_add_rule(action, port, proto, emit):
     return _ufw([_rule_action(action), _rule_spec(port, proto)], emit, show_status=True)
+
+
+def firewall_source_rule(action, port, proto, source):
+    """Validate a source-specific rule and return its exact ufw command and arguments."""
+    action = _rule_action(action)
+    port = _rule_spec(port, "any")
+    if proto not in ("tcp", "udp", "any"):
+        raise ValueError(f"unknown protocol: {proto}")
+    source = str(source or "").strip()
+    if not source or "%" in source:
+        raise ValueError("Enter a valid IP address or CIDR network.")
+    try:
+        if "/" in source:
+            source = str(ipaddress.ip_network(source, strict=False))
+        else:
+            source = str(ipaddress.ip_address(source))
+    except ValueError as exc:
+        raise ValueError("Enter a valid IPv4 or IPv6 address, or a CIDR network.") from exc
+    args = [action, "from", source, "to", "any", "port", port]
+    if proto != "any":
+        args.extend(("proto", proto))
+    return {"action": action, "port": port, "protocol": proto, "source": source,
+            "args": args, "command": "ufw " + " ".join(args)}
+
+
+def firewall_add_source_rule(action, port, proto, source, emit=None):
+    """Apply one validated source-specific rule and return ufw's refreshed rule list."""
+    rule = firewall_source_rule(action, port, proto, source)
+    ufw = _require("ufw", "ufw")
+    say = emit if emit is not None else (lambda _line: None)
+    say("$ " + rule["command"])
+    script = '"$1" "$2" from "$3" to any port "$4"'
+    args = [ufw, rule["action"], rule["source"], rule["port"]]
+    if rule["protocol"] != "any":
+        script += ' proto "$5"'
+        args.append(rule["protocol"])
+    script += ' || exit 1; "$1" status verbose; echo "@@numbered@@"; "$1" status numbered'
+    proc = run(["/bin/sh", "-c", script, "sh", *args], elevated=True)
+    report(say, proc)
+    if proc.returncode != 0:
+        raise RuntimeError("The source-specific firewall rule could not be added.")
+    return parse_firewall_status(proc.stdout)
 
 
 def firewall_delete_rule(action, port, proto, emit):
@@ -1023,6 +1066,87 @@ def server_port(server_folder):
         return 25565
 
 
+def server_installed(server_folder):
+    """True when the server jar is in the folder, so the server has already been installed."""
+    folder = os.path.expanduser(server_folder or "~")
+    return os.path.isfile(os.path.join(folder, SERVER_JAR))
+
+
+# ----------------------------------------------------- memory for the server
+
+MEMORY_FILE = "minecraft.json"
+SERVER_MEMORY_CHOICES = (1, 2, 4, 6)
+DEFAULT_SERVER_MEMORY = 2
+
+
+def server_memory_config_path():
+    return os.path.join(CONFIG_DIR, MEMORY_FILE)
+
+
+def check_server_memory(gigabytes):
+    """The amount of memory the server may use, as one of the choices it offers."""
+    try:
+        value = int(gigabytes)
+    except (TypeError, ValueError):
+        raise ValueError("Choose one of the memory sizes the list offers.")
+    if value not in SERVER_MEMORY_CHOICES:
+        offered = ", ".join(f"{size} GB" for size in SERVER_MEMORY_CHOICES)
+        raise ValueError(f"Choose one of these amounts: {offered}.")
+    return value
+
+
+def server_memory():
+    """How many GB the Minecraft server may use: the saved choice, else 2 GB."""
+    try:
+        with open(server_memory_config_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return DEFAULT_SERVER_MEMORY
+    if not isinstance(data, dict):
+        return DEFAULT_SERVER_MEMORY
+    try:
+        return check_server_memory(data.get("memory_gb"))
+    except ValueError:
+        return DEFAULT_SERVER_MEMORY
+
+
+def save_server_memory(gigabytes):
+    """Remember how much memory the server may use, for its next start."""
+    value = check_server_memory(gigabytes)
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = server_memory_config_path()
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump({"memory_gb": value}, fh, indent=1)
+    os.replace(part, path)
+    return value
+
+
+def total_memory_mb():
+    """How much memory this computer has, in MB, or None when it cannot be read."""
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def memory_span(megabytes):
+    """MB as a Java size: whole gigabytes above 1024 MB, else megabytes. 2048 -> 2G."""
+    if megabytes >= 1024 and megabytes % 1024 == 0:
+        return f"{megabytes // 1024}G"
+    return f"{megabytes}M"
+
+
+def server_java_flags(memory_gb=None):
+    """The Java memory flags for the server: -Xmx is the amount chosen, -Xms half of it."""
+    total = check_server_memory(memory_gb if memory_gb is not None else server_memory()) * 1024
+    return [f"-Xmx{memory_span(total)}", f"-Xms{memory_span(max(256, total // 2))}"]
+
+
 class MinecraftServer:
     """Runs the Paper server jar in a folder and lets the app stream output and send commands."""
 
@@ -1034,10 +1158,16 @@ class MinecraftServer:
     def running(self):
         return self._proc is not None and self._proc.poll() is None
 
+    @property
+    def pid(self):
+        """The process id of the server started from here, or None when it is stopped."""
+        return self._proc.pid if self.running else None
+
     def jar_path(self, server_folder):
         return os.path.join(os.path.abspath(os.path.expanduser(server_folder)), SERVER_JAR)
 
-    def start(self, server_folder, mc_version, on_line, progress=None, on_exit=None):
+    def start(self, server_folder, mc_version, on_line, progress=None, on_exit=None,
+              memory_gb=None):
         if self.running:
             raise RuntimeError("The Minecraft server is already running.")
         folder = os.path.abspath(os.path.expanduser(server_folder))
@@ -1046,8 +1176,10 @@ class MinecraftServer:
             raise RuntimeError("The server is not installed yet. Press “Install the server” first.")
         needed = default_java_major(mc_version or detect_minecraft_version(folder))
         java = ensure_java(needed, on_line, progress=progress)
+        flags = server_java_flags(memory_gb)
+        on_line(f"Giving the server {flags[0][4:]} of memory ({flags[1][4:]} reserved at start).")
         proc = subprocess.Popen(
-            [java, "-Xmx2G", "-Xms1G", "-jar", jar, "--nogui"],
+            [java, *flags, "-jar", jar, "--nogui"],
             cwd=folder,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1200,9 +1332,21 @@ def modrinth_plugin_files(project_id, mc_version, emit):
             filename = os.path.basename(item.get("filename") or "")
             url_ = item.get("url") or ""
             if filename.endswith(".jar") and url_.startswith("https://"):
+                label = str(version.get("version_number") or version.get("name") or "").strip()
+                hashes = item.get("hashes")
                 files.append({"filename": filename, "url": url_,
-                              "size": int(item.get("size") or 0)})
+                              "size": int(item.get("size") or 0),
+                              "hashes": dict(hashes) if isinstance(hashes, dict) else {},
+                              "version": label or _plugin_name(filename)})
     return files
+
+
+def _file_sha1(path):
+    digest = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _plugin_name(filename):
@@ -1327,6 +1471,97 @@ def remove_plugin(server_folder, filename):
         del index[filename]
         _save_plugin_index(plugins_dir, index)
     log_action("plugin", f"Removed plugin {_plugin_name(filename)}")
+
+
+def check_plugin_updates(server_folder, mc_version, emit):
+    """Compare the installed Modrinth plugins with the newest release for mc_version.
+
+    Returns {'updates': [...], 'failed': [names]}. Each update says the plugin's name,
+    filename and whether it is switched on, and the newer file and its version.
+    """
+    plugins_dir = os.path.join(os.path.expanduser(server_folder), "plugins")
+    index = _plugin_index(plugins_dir)
+    updates, failed = [], []
+    for item in list_installed_plugins(server_folder):
+        project_id = index.get(item["filename"])
+        if not project_id:
+            continue
+        emit(f"Checking {item['name']}…")
+        try:
+            files = modrinth_plugin_files(project_id, mc_version, emit)
+        except Exception as exc:
+            emit(f"Could not check {item['name']}: {exc}")
+            failed.append(item["name"])
+            continue
+        if not files:
+            continue
+        newest = files[0]
+        installed_jar = item["filename"]
+        if installed_jar.endswith(".jar.disabled"):
+            installed_jar = installed_jar[:-len(".disabled")]
+        if newest["filename"] == installed_jar:
+            # The file name stayed the same, so its content is what tells new from old.
+            latest_sha1 = str((newest.get("hashes") or {}).get("sha1") or "")
+            if not latest_sha1:
+                continue
+            try:
+                current = os.path.join(plugins_dir, item["filename"])
+                if _file_sha1(current) == latest_sha1:
+                    continue
+            except OSError:
+                continue
+        updates.append({
+            "name": item["name"],
+            "filename": item["filename"],
+            "enabled": item["enabled"],
+            "project_id": project_id,
+            "latest": newest["version"],
+            "latest_filename": newest["filename"],
+            "url": newest["url"],
+            "size": int(newest.get("size") or 0),
+        })
+    emit(f"{len(updates)} update(s) available.")
+    return {"updates": updates, "failed": failed}
+
+
+def update_plugin(server_folder, mc_version, project_id, filename, emit):
+    """Put the newest release of one Modrinth plugin in place of the old jar.
+
+    The old jar is kept next to it with .old after its name, and the plugin stays
+    switched on or off as it was. Returns the filename now in place.
+    """
+    plugins_dir = os.path.join(os.path.expanduser(server_folder), "plugins")
+    if not (filename.endswith(".jar") or filename.endswith(".jar.disabled")):
+        raise ValueError(f"{filename} is not a plugin jar.")
+    current = os.path.join(plugins_dir, filename)
+    if not os.path.isfile(current):
+        raise FileNotFoundError(f"{filename} is not in the plugins folder.")
+    files = modrinth_plugin_files(project_id, mc_version, emit)
+    if not files:
+        raise RuntimeError(f"No version of this plugin works with Minecraft {mc_version}.")
+    newest = files[0]
+    version = newest["version"]
+    name = _plugin_name(filename)
+    emit(f"Downloading {newest['filename']} ({int(newest.get('size') or 0) // 1024} KB)…")
+    temp = os.path.join(plugins_dir, ".m73mz-update-download")
+    _download(newest["url"], temp, emit)
+    old_copy = current + ".old"
+    shutil.copy2(current, old_copy)
+    if filename.endswith(".jar.disabled"):
+        new_name = newest["filename"] + ".disabled"
+    else:
+        new_name = newest["filename"]
+    destination = os.path.join(plugins_dir, new_name)
+    os.replace(temp, destination)
+    if os.path.abspath(destination) != os.path.abspath(current):
+        os.remove(current)
+    index = _plugin_index(plugins_dir)
+    index.pop(filename, None)
+    index[new_name] = project_id
+    _save_plugin_index(plugins_dir, index)
+    emit(f"Updated {name} to {version}; the old jar is kept as {os.path.basename(old_copy)}")
+    log_action("plugin", f"Updated plugin {name} to {version}")
+    return new_name
 
 
 # ------------------------------------------------------ minecraft players
@@ -1525,6 +1760,200 @@ def server_player_lists(server_folder):
                        if isinstance(e, dict) and e.get("name")}, key=str.lower)
 
     return names("whitelist.json"), names("ops.json")
+
+
+SERVER_LOG_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-\d+\.log(?:\.gz)?$")
+SERVER_LOG_TIMESTAMP_RE = re.compile(
+    r"^\[?(?P<date>\d{4}-\d{2}-\d{2})[ T](?P<time>\d{2}:\d{2}:\d{2})"
+    r"(?:[,.]\d+)?")
+SERVER_LOG_CLOCK_RE = re.compile(
+    r"^\[?(?P<time>\d{2}:\d{2}:\d{2})(?:[,.]\d+)?(?:\]|\s)")
+SERVER_PLAYER_EVENT_RE = re.compile(
+    r"(?:^|:\s)(?P<name>[A-Za-z0-9_.-]{1,16}) "
+    r"(?P<action>joined|left) the game(?:\s|$)")
+
+
+def _player_time_text(timestamp):
+    return time.strftime("%H:%M", time.localtime(timestamp))
+
+
+def _play_duration_text(seconds):
+    seconds = max(0, int(seconds))
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"{days}d {hours}h" if hours else f"{days}d"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{seconds}s"
+
+
+def server_players_today(server_folder, now=None):
+    """Read Minecraft join/leave logs and total each player's play time today.
+
+    Archived dated logs and the current latest.log are read without displaying any raw log
+    lines. The result contains only names and times, never connection addresses.
+    """
+    folder = os.path.expanduser(server_folder or "")
+    log_folder = os.path.join(folder, "logs")
+    try:
+        names = os.listdir(log_folder)
+    except OSError:
+        return {"available": False,
+                "error": "The server log folder is missing or cannot be read.", "players": []}
+
+    log_files = []
+    for name in names:
+        match = SERVER_LOG_DATE_RE.match(name)
+        if name not in ("latest.log", "latest.log.gz") and not match:
+            continue
+        path = os.path.join(log_folder, name)
+        try:
+            info = os.stat(path)
+        except OSError:
+            return {"available": False,
+                    "error": "A server log file could not be checked.", "players": []}
+        if not os.path.isfile(path):
+            continue
+        try:
+            file_day = (datetime.datetime.strptime(match.group(1), "%Y-%m-%d").date()
+                        if match else datetime.datetime.fromtimestamp(info.st_mtime).date())
+        except ValueError:
+            continue
+        log_files.append((file_day, name, path))
+
+    if not log_files:
+        return {"available": False,
+                "error": "No server log files are available yet.", "players": []}
+
+    events = []
+    order = 0
+    try:
+        for file_day, name, path in sorted(log_files, key=lambda item: (item[0], item[1])):
+            open_log = gzip.open if path.endswith(".gz") else open
+            parsed = []
+            previous_clock = None
+            rollover_count = 0
+            with open_log(path, "rt", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    timestamp_match = SERVER_LOG_TIMESTAMP_RE.match(line)
+                    clock_match = (None if timestamp_match else SERVER_LOG_CLOCK_RE.match(line))
+                    if timestamp_match:
+                        clock = datetime.datetime.strptime(
+                            timestamp_match.group("time"), "%H:%M:%S").time()
+                        explicit = datetime.datetime.strptime(
+                            timestamp_match.group("date") + " " + timestamp_match.group("time"),
+                            "%Y-%m-%d %H:%M:%S")
+                        previous_clock = (clock.hour * 3600 + clock.minute * 60 + clock.second)
+                    elif clock_match:
+                        clock = datetime.datetime.strptime(
+                            clock_match.group("time"), "%H:%M:%S").time()
+                        clock_seconds = clock.hour * 3600 + clock.minute * 60 + clock.second
+                        if (previous_clock is not None
+                                and previous_clock - clock_seconds > 12 * 60 * 60):
+                            rollover_count += 1
+                        previous_clock = clock_seconds
+                        explicit = None
+                    else:
+                        continue
+
+                    event = SERVER_PLAYER_EVENT_RE.search(line)
+                    if not event:
+                        continue
+                    parsed.append((event.group("name"), event.group("action"),
+                                   explicit, clock, rollover_count))
+
+            for player, action, explicit, clock, rollovers_seen in parsed:
+                if explicit is None:
+                    event_day = file_day - datetime.timedelta(
+                        days=rollover_count - rollovers_seen)
+                    event_time = datetime.datetime.combine(event_day, clock)
+                else:
+                    event_time = explicit
+                events.append((event_time.timestamp(), player, action, order))
+                order += 1
+    except Exception as exc:
+        failed_name = os.path.basename(path) if "path" in locals() else "server logs"
+        return {"available": False,
+                "error": f"Could not read {failed_name}: {exc}", "players": []}
+
+    now = time.time() if now is None else float(now)
+    today = datetime.datetime.fromtimestamp(now).date()
+    day_start = datetime.datetime.combine(today, datetime.time()).timestamp()
+    unique_events = []
+    seen_events = set()
+    for event in events:
+        key = event[:3]
+        if key not in seen_events:
+            seen_events.add(key)
+            unique_events.append(event)
+    events = sorted(unique_events, key=lambda event: (event[0], event[3]))
+    active = {}
+    sessions = []
+    joins_today = {}
+    leaves_today = {}
+    for timestamp, player, action, _order in events:
+        if day_start <= timestamp <= now:
+            if action == "joined":
+                joins_today.setdefault(player, []).append(timestamp)
+            else:
+                leaves_today[player] = max(timestamp, leaves_today.get(player, 0))
+        if action == "joined":
+            if player not in active:
+                active[player] = timestamp
+        else:
+            started = active.pop(player, None)
+            if started is None and day_start <= timestamp <= now:
+                # The available log may begin after the player joined; count the known part
+                # of the session from midnight rather than losing today's time.
+                started = day_start
+            if started is not None:
+                sessions.append((player, started, timestamp, False))
+
+    for player, started in active.items():
+        sessions.append((player, started, now, True))
+
+    totals = {}
+    for player, started, ended, still_playing in sessions:
+        if ended < day_start or started > now:
+            continue
+        overlap_start = max(started, day_start)
+        overlap_end = min(ended, now)
+        if overlap_end < overlap_start:
+            continue
+        item = totals.setdefault(player, {"seconds": 0, "active": False, "recent": 0})
+        item["seconds"] += overlap_end - overlap_start
+        item["active"] = item["active"] or still_playing
+        item["recent"] = max(item["recent"], overlap_end)
+
+    for player, joined in joins_today.items():
+        if joined:
+            totals.setdefault(player, {"seconds": 0, "active": False, "recent": 0})
+            totals[player]["recent"] = max(totals[player]["recent"], max(joined))
+    for player, left in leaves_today.items():
+        if player in totals:
+            totals[player]["recent"] = max(totals[player]["recent"], left)
+
+    result = []
+    for player, item in totals.items():
+        first_join = min(joins_today[player]) if joins_today.get(player) else None
+        last_left = leaves_today.get(player)
+        result.append({
+            "name": player,
+            "first_joined": _player_time_text(first_join) if first_join is not None
+                            else "Already online",
+            "last_left": "Still playing" if item["active"] else
+                        (_player_time_text(last_left) if last_left is not None else "—"),
+            "duration": _play_duration_text(item["seconds"]),
+            "_recent": now if item["active"] else item["recent"],
+        })
+    result.sort(key=lambda item: (-item["_recent"], item["name"].lower()))
+    for item in result:
+        item.pop("_recent")
+    return {"available": True, "error": "", "players": result}
 
 
 def server_address(server_folder):
@@ -2145,6 +2574,129 @@ def ssh_login_settings():
     return (True,
             values.get("permitrootlogin", "prohibit-password"),
             values.get("passwordauthentication", "yes"))
+
+
+SSH_AUTH_LOG_FILES = ("/var/log/auth.log", "/var/log/secure")
+SSH_AUTH_LOG_TAIL_BYTES = 2 * 1024 * 1024
+SSH_LOGIN_ATTEMPT_LIMIT = 50
+SSH_SYSLOG_TIME_RE = re.compile(
+    r"^(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+"
+    r"(?P<clock>\d{2}:\d{2}:\d{2})\s+")
+SSH_AUTH_DAEMON_RE = re.compile(r"(?:^|\s)sshd(?:-[A-Za-z]+)?(?:\[\d+\])?:\s*(.*)$")
+SSH_ACCEPTED_RE = re.compile(
+    r"\bAccepted\s+\S+\s+for\s+(?P<username>\S+)\s+from\s+(?P<address>\S+)")
+SSH_FAILED_RE = re.compile(
+    r"\bFailed\s+\S+\s+for\s+(?:invalid user\s+)?(?P<username>\S+)\s+"
+    r"from\s+(?P<address>\S+)")
+SSH_INVALID_USER_RE = re.compile(
+    r"\bInvalid user\s+(?P<username>\S+)\s+from\s+(?P<address>\S+)")
+
+
+def _ssh_syslog_timestamp(line, now):
+    match = SSH_SYSLOG_TIME_RE.match(line)
+    if not match:
+        return None
+    try:
+        month = datetime.datetime.strptime(match.group("month"), "%b").month
+        day = int(match.group("day"))
+        hour, minute, second = (int(part) for part in match.group("clock").split(":"))
+        current_year = datetime.datetime.fromtimestamp(now).year
+        candidates = [datetime.datetime(year, month, day, hour, minute, second)
+                      for year in (current_year, current_year - 1)]
+        valid = [candidate.timestamp() for candidate in candidates
+                 if candidate.timestamp() <= now + 86400]
+    except (ValueError, OverflowError, OSError):
+        return None
+    return max(valid) if valid else None
+
+
+def parse_ssh_login_attempts(text, now=None, limit=SSH_LOGIN_ATTEMPT_LIMIT):
+    """Parse SSH success and failure records without retaining raw log lines or secrets."""
+    now = time.time() if now is None else float(now)
+    attempts = []
+    seen = set()
+    for index, line in enumerate(str(text or "").splitlines()):
+        timestamp = _ssh_syslog_timestamp(line, now)
+        if timestamp is None:
+            continue
+        daemon = SSH_AUTH_DAEMON_RE.search(line)
+        if daemon is None:
+            continue
+        message = daemon.group(1)
+        match = SSH_ACCEPTED_RE.search(message)
+        result = "Successful"
+        if match is None:
+            match = SSH_FAILED_RE.search(message)
+            result = "Failed"
+        if match is None:
+            match = SSH_INVALID_USER_RE.search(message)
+            result = "Failed"
+        if match is None:
+            continue
+        username = match.group("username").strip()
+        address = match.group("address").strip()
+        if not username or not address:
+            continue
+        key = (timestamp, username, address, result)
+        if key in seen:
+            continue
+        seen.add(key)
+        attempts.append({
+            "_timestamp": timestamp,
+            "_index": index,
+            "time": format_time(timestamp),
+            "username": username,
+            "address": address,
+            "result": result,
+        })
+    attempts.sort(key=lambda item: (item["_timestamp"], item["_index"]), reverse=True)
+    for attempt in attempts:
+        attempt.pop("_timestamp")
+        attempt.pop("_index")
+    try:
+        limit = max(0, int(limit))
+    except (TypeError, ValueError):
+        limit = SSH_LOGIN_ATTEMPT_LIMIT
+    return attempts[:limit]
+
+
+def _read_ssh_log_tail(path):
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        start = max(0, size - SSH_AUTH_LOG_TAIL_BYTES)
+        fh.seek(start)
+        data = fh.read()
+    if start:
+        data = data.split(b"\n", 1)[1] if b"\n" in data else b""
+    return data.decode("utf-8", errors="replace")
+
+
+def recent_ssh_logins(log_paths=None, now=None, limit=SSH_LOGIN_ATTEMPT_LIMIT):
+    """Read recent SSH logins from the system authentication log, without exposing secrets."""
+    if isinstance(log_paths, (str, os.PathLike)):
+        paths = (os.fspath(log_paths),)
+    else:
+        paths = tuple(log_paths or SSH_AUTH_LOG_FILES)
+    readable = []
+    for path in paths:
+        try:
+            readable.append(_read_ssh_log_tail(path))
+        except OSError:
+            continue
+    if not readable:
+        return {
+            "available": False,
+            "message": "The system authentication log is unavailable because it could not be read.",
+            "attempts": [],
+        }
+    attempts = parse_ssh_login_attempts("\n".join(readable), now=now, limit=limit)
+    return {
+        "available": True,
+        "message": (f"Showing {len(attempts)} recent SSH login attempt(s), newest first."
+                    if attempts else "No recent SSH login attempts were found."),
+        "attempts": attempts,
+    }
 
 
 def minecraft_security_settings(server_folder):
@@ -3076,6 +3628,8 @@ def fail2ban_unban(ip, jail, emit=None):
 
 BACKUP_DIR = os.path.join(os.path.expanduser("~"), "Backups")
 BACKUP_KEEP = 5
+BACKUP_KEEP_CHOICES = (3, 5, 10, 20)
+BACKUP_SETTINGS_FILE = "backup-settings.json"
 BACKUP_PREFIX = "m73mz-backup-"
 BACKUP_MANIFEST = "backup.json"
 
@@ -3083,6 +3637,65 @@ BACKUP_MANIFEST = "backup.json"
 def backup_folder():
     """Where the .tar.gz files go: ~/Backups, made when the first one is written."""
     return BACKUP_DIR
+
+
+def backup_settings_file():
+    return os.path.join(CONFIG_DIR, BACKUP_SETTINGS_FILE)
+
+
+def read_backup_keep():
+    """The saved backup retention count, or the default of five."""
+    try:
+        with open(backup_settings_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        count = int(data.get("keep", BACKUP_KEEP)) if isinstance(data, dict) else BACKUP_KEEP
+    except (OSError, ValueError, TypeError):
+        return BACKUP_KEEP
+    return count if count in BACKUP_KEEP_CHOICES else BACKUP_KEEP
+
+
+def save_backup_keep(count):
+    """Remember one of the retention counts offered on the Backups page."""
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        raise ValueError("Choose 3, 5, 10 or 20 backups to keep.")
+    if count not in BACKUP_KEEP_CHOICES:
+        raise ValueError("Choose 3, 5, 10 or 20 backups to keep.")
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = backup_settings_file()
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump({"keep": count}, fh, indent=1)
+    os.replace(part, path)
+    return count
+
+
+BACKUP_REMIND_DAYS = 7
+
+
+def backup_reminder(now=None):
+    """Whether a fresh backup is needed, and when the newest one was made.
+
+    needed is True when there is no backup yet, or the newest one is more than
+    seven days old. Returns a dict with needed, days, created and a plain-words text.
+    """
+    now = time.time() if now is None else float(now)
+    backups = list_backups()
+    if not backups:
+        return {"needed": True, "days": None, "created": "",
+                "text": "No backup has been made yet. Press “Back up now” to save your "
+                        "website and your Minecraft world in one file."}
+    newest = backups[0]
+    age = max(0.0, now - float(newest["when"]))
+    days = int(age // (24 * 60 * 60))
+    if age > BACKUP_REMIND_DAYS * 24 * 60 * 60:
+        return {"needed": True, "days": days, "created": newest["created"],
+                "text": f"The last backup was made on {newest['created']}, {days} days ago. "
+                        "Press “Back up now” to keep a fresh copy of your website and your "
+                        "Minecraft world."}
+    return {"needed": False, "days": days, "created": newest["created"],
+            "text": f"The last backup was made on {newest['created']}."}
 
 
 def _backup_size_text(size):
@@ -3122,14 +3735,15 @@ def list_backups():
 
 
 def _prune_backups(emit):
-    """Keep only the newest backups, as the page promises."""
-    for old in list_backups()[BACKUP_KEEP:]:
+    """Keep only the newest backups, using the saved retention choice."""
+    keep = read_backup_keep()
+    for old in list_backups()[keep:]:
         try:
             os.remove(old["path"])
         except OSError as exc:
             emit(f"Could not remove the old backup {old['name']}: {exc}")
             continue
-        emit(f"Removed the oldest backup {old['name']} (only the {BACKUP_KEEP} newest are kept).")
+        emit(f"Removed the oldest backup {old['name']} (only the {keep} newest are kept).")
 
 
 def _folder_size(folder):
@@ -3244,6 +3858,476 @@ def restore_backup(path, site_folder=None, server_folder=None, emit=None, operat
     say(f"Restored {os.path.basename(path)}: {detail}.")
     log_action("restore", f"{os.path.basename(path)} — {detail}", operator)
     return counts
+
+
+BACKUP_TREES = ("website", "minecraft")
+
+
+def _member_path(name):
+    """A name inside a backup as a plain relative path, with no ./ in front or / at the ends."""
+    name = str(name or "").replace("\\", "/")
+    while name.startswith("./"):
+        name = name[2:]
+    name = name.strip("/")
+    if not name or name == ".":
+        return ""
+    return name
+
+
+def _check_member_path(member):
+    member = _member_path(member)
+    parts = member.split("/") if member else []
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError("Choose a file or folder from inside a backup.")
+    if parts[0] not in BACKUP_TREES:
+        raise ValueError("A backup only holds the website and the minecraft folders; "
+                         f"{member} is not in one of them.")
+    return member
+
+
+def verify_backup(path, emit=None):
+    """Read a backup archive completely and check its manifest and data folders.
+
+    The archive is opened read-only. File contents are streamed and discarded; nothing is
+    extracted or written. Returns {"intact": bool, "message": str}.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    say(f"Reading the backup archive {path}")
+    issues = []
+    manifest_payload = None
+    manifest_members = []
+    roots_seen = set()
+    root_directories = set()
+    file_count = 0
+    byte_count = 0
+    max_manifest_size = 1024 * 1024
+
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            members = tar.getmembers()
+            say(f"The archive index is readable ({len(members)} entries).")
+
+            for member in members:
+                raw_name = str(member.name or "").replace(chr(92), "/")
+                name = _member_path(raw_name)
+                if raw_name.startswith("/") or any(
+                        part == ".." for part in raw_name.split("/")):
+                    issues.append(f"The archive contains an unsafe path: {member.name}")
+                if name == BACKUP_MANIFEST:
+                    manifest_members.append(member)
+                    if not member.isfile():
+                        issues.append("The backup manifest is not a regular file.")
+                    continue
+                parts = name.split("/") if name else []
+                if not parts or any(part in ("", ".", "..") for part in parts):
+                    issues.append(f"The archive contains an invalid path: {member.name}")
+                    continue
+                root = parts[0]
+                if root not in BACKUP_TREES:
+                    issues.append(f"The archive contains an unexpected entry: {member.name}")
+                    continue
+                roots_seen.add(root)
+                if len(parts) == 1:
+                    if member.isdir():
+                        root_directories.add(root)
+                    else:
+                        issues.append(f"The {root} folder entry is not a directory.")
+
+            if not manifest_members:
+                issues.append("The archive does not contain backup.json.")
+            elif len(manifest_members) != 1:
+                issues.append("The archive contains more than one backup.json manifest.")
+
+            for member in members:
+                if not member.isfile():
+                    continue
+                source = tar.extractfile(member)
+                if source is None:
+                    raise tarfile.ReadError(f"Could not read {member.name}")
+                is_manifest = member in manifest_members and manifest_payload is None
+                captured = bytearray() if is_manifest else None
+                actual_size = 0
+                with source:
+                    while True:
+                        chunk = source.read(65536)
+                        if not chunk:
+                            break
+                        actual_size += len(chunk)
+                        if captured is not None and len(captured) <= max_manifest_size:
+                            captured.extend(chunk[:max_manifest_size + 1 - len(captured)])
+                file_count += 1
+                byte_count += actual_size
+                if actual_size != member.size:
+                    issues.append(f"{member.name} is incomplete: expected {member.size} bytes, "
+                                  f"read {actual_size}.")
+                if captured is not None:
+                    manifest_payload = bytes(captured)
+
+            if manifest_payload is not None:
+                if len(manifest_payload) > max_manifest_size:
+                    issues.append("backup.json is too large to be a valid manifest.")
+                else:
+                    try:
+                        manifest = json.loads(manifest_payload.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        issues.append(f"backup.json is not valid UTF-8 JSON: {exc}")
+                    else:
+                        if not isinstance(manifest, dict):
+                            issues.append("backup.json must contain a JSON object.")
+                        else:
+                            for key in ("created", "operator"):
+                                if not isinstance(manifest.get(key), str) or not manifest[key].strip():
+                                    issues.append(f"backup.json has no valid {key} value.")
+                            expected_roots = set()
+                            for root in BACKUP_TREES:
+                                folder = manifest.get(root)
+                                if not isinstance(folder, str):
+                                    issues.append(f"backup.json has no valid {root} folder path.")
+                                    continue
+                                if folder:
+                                    if not os.path.isabs(folder) or "\x00" in folder:
+                                        issues.append(
+                                            f"backup.json has an invalid {root} folder path.")
+                                    expected_roots.add(root)
+                            if not expected_roots:
+                                issues.append("backup.json does not name a website or Minecraft "
+                                              "folder.")
+                            unexpected_roots = roots_seen - expected_roots
+                            if unexpected_roots:
+                                issues.append("The archive contains a folder not named by its "
+                                              "manifest: " + ", ".join(sorted(unexpected_roots)) + ".")
+                            if not (root_directories & expected_roots):
+                                issues.append("The archive does not contain an expected website "
+                                              "or Minecraft folder.")
+                            if roots_seen - root_directories:
+                                issues.append("A website or Minecraft folder has entries but no "
+                                              "folder directory entry.")
+
+            # Reading the gzip stream to EOF validates its trailer/CRC and any trailing data,
+            # even when the tar end marker appeared before the compressed stream ended.
+            tar.fileobj.seek(0, os.SEEK_END)
+            say(f"Read the complete archive through the end; streamed {file_count} file(s) "
+                f"({_backup_size_text(byte_count)}).")
+    except Exception as exc:
+        message = f"The archive could not be read through to the end: {exc}"
+        say(f"Problem: {message}")
+        return {"intact": False, "message": message}
+
+    if issues:
+        for issue in issues:
+            say(f"Problem: {issue}")
+        return {"intact": False, "message": issues[0]}
+
+    found = " and ".join(root for root in BACKUP_TREES if root in root_directories)
+    message = f"The archive is readable, its manifest is valid, and it contains the {found} folder."
+    say("The manifest is valid.")
+    say(f"Found the expected {found} folder.")
+    say("The backup is intact.")
+    return {"intact": True, "message": message}
+
+
+def compare_backups(first_path, second_path, emit=None):
+    """Compare two backup archives without unpacking them.
+
+    The file written last is the newer backup, in whatever order the two are given.
+    Returns {'older', 'newer', 'entries', 'same'}. Each entry has its path, what changed
+    ('only_newer', 'only_older' or 'different') and the two file sizes.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    try:
+        marks = [(os.path.getmtime(path), os.path.basename(path), path)
+                 for path in (first_path, second_path)]
+    except OSError as exc:
+        raise RuntimeError(f"That backup cannot be read: {exc}") from exc
+    marks.sort()
+    older_path, newer_path = marks[0][2], marks[-1][2]
+
+    def files(path):
+        return {entry["path"]: int(entry["size"])
+                for entry in backup_index(path) if not entry["is_dir"]}
+
+    older_files = files(older_path)
+    newer_files = files(newer_path)
+    entries = []
+    for name in sorted(set(older_files) | set(newer_files)):
+        if name in newer_files and name not in older_files:
+            entries.append({"path": name, "change": "only_newer",
+                            "older_size": None, "newer_size": newer_files[name]})
+        elif name in older_files and name not in newer_files:
+            entries.append({"path": name, "change": "only_older",
+                            "older_size": older_files[name], "newer_size": None})
+        elif older_files[name] != newer_files[name]:
+            entries.append({"path": name, "change": "different",
+                            "older_size": older_files[name],
+                            "newer_size": newer_files[name]})
+    say(f"Comparing the newer backup {os.path.basename(newer_path)} with the older one "
+        f"{os.path.basename(older_path)}.")
+    if not entries:
+        say("The two backups contain the same files.")
+    for entry in entries:
+        if entry["change"] == "only_newer":
+            say(f"Only in the newer backup: {entry['path']} "
+                f"({_backup_size_text(entry['newer_size'])})")
+        elif entry["change"] == "only_older":
+            say(f"Only in the older backup: {entry['path']} "
+                f"({_backup_size_text(entry['older_size'])})")
+        else:
+            say(f"Different size: {entry['path']} "
+                f"({_backup_size_text(entry['older_size'])} was, "
+                f"{_backup_size_text(entry['newer_size'])} is)")
+    return {"older": older_path, "newer": newer_path, "entries": entries,
+            "same": not entries}
+
+
+def backup_index(path):
+    """Everything inside a backup as one flat list, for the page to show as a tree.
+
+    Each item has its path inside the backup, whether it is a folder, its size and the
+    size in plain words. backup.json itself is left out.
+    """
+    items = []
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            for member in tar.getmembers():
+                name = _member_path(member.name)
+                if not name or name == BACKUP_MANIFEST:
+                    continue
+                size = int(member.size or 0)
+                items.append({
+                    "path": name,
+                    "is_dir": bool(member.isdir()),
+                    "size": size,
+                    "size_text": _backup_size_text(size),
+                })
+    except (OSError, tarfile.TarError) as exc:
+        raise RuntimeError(f"That backup cannot be read: {exc}") from exc
+    return items
+
+
+def restore_backup_file(backup_path, member, site_folder=None, server_folder=None,
+                        emit=None, operator=None):
+    """Put one file or folder from a backup back into its place. Returns where it went.
+
+    member is the path inside the backup, such as website/index.html or minecraft/world.
+    The folder it goes back into is the one recorded in the backup, unless the caller
+    passes another. Any file of the same name there is replaced; other files stay.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    member = _check_member_path(member)
+    top = member.split("/", 1)[0]
+    manifest = read_backup_manifest(backup_path)
+    target_root = ((site_folder if top == "website" else server_folder)
+                   or manifest.get(top) or "")
+    if not target_root:
+        raise RuntimeError(f"The backup does not say where the {top} folder was, so "
+                           f"{member} cannot be put back there.")
+    target_root = os.path.abspath(os.path.expanduser(target_root))
+    inside = member.split("/", 1)[1] if "/" in member else ""
+    destination = os.path.join(target_root, *inside.split("/")) if inside else target_root
+
+    say(f"Reading {member} from {os.path.basename(backup_path)}")
+    try:
+        with tarfile.open(backup_path, "r:gz") as tar:
+            chosen = [m for m in tar.getmembers()
+                      if _member_path(m.name) == member
+                      or _member_path(m.name).startswith(member + "/")]
+            if not chosen:
+                raise RuntimeError(f"{member} is not in this backup.")
+            exact = next((m for m in reversed(chosen) if _member_path(m.name) == member), None)
+            if exact is not None and exact.isfile():
+                source = tar.extractfile(exact)
+                if source is None:
+                    raise RuntimeError(f"{member} could not be read from this backup.")
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                fd, part = tempfile.mkstemp(prefix=".m73mz-restore-",
+                                            dir=os.path.dirname(destination))
+                try:
+                    with os.fdopen(fd, "wb") as output, source:
+                        shutil.copyfileobj(source, output)
+                    os.chmod(part, exact.mode & 0o777)
+                    os.replace(part, destination)
+                finally:
+                    if os.path.exists(part):
+                        os.remove(part)
+                say(f"Putting {member} back into {destination}…")
+                detail = member
+            else:
+                with tempfile.TemporaryDirectory(prefix="m73mz-backup-file-") as work:
+                    try:
+                        tar.extractall(work, members=chosen, filter="data")
+                    except (OSError, tarfile.TarError) as exc:
+                        raise RuntimeError(
+                            f"{member} cannot be taken out of the backup: {exc}") from exc
+                    extracted = os.path.join(work, *member.split("/"))
+                    if os.path.isdir(extracted):
+                        os.makedirs(destination, exist_ok=True)
+                        files = sum(len(names) for _root, _dirs, names in os.walk(extracted))
+                        say(f"Putting the folder {member} ({files} file(s)) back into "
+                            f"{destination}…")
+                        shutil.copytree(extracted, destination, dirs_exist_ok=True)
+                        detail = f"{member} ({files} file(s))"
+                    else:
+                        raise RuntimeError(f"{member} is not a file or folder inside this backup.")
+    except (OSError, tarfile.TarError) as exc:
+        raise RuntimeError(f"{member} cannot be taken out of the backup: {exc}") from exc
+    say(f"Restored {detail} to {destination}.")
+    log_action("restore", f"Put {detail} back into {destination}", operator)
+    return destination
+
+
+def _record_action_safely(action, detail, operator=None):
+    """Record a restore attempt without hiding the original backup or restore error."""
+    try:
+        log_action(action, detail, operator)
+    except Exception:
+        pass
+
+
+def create_restore_safety_backup(site_folder, server_folder, affected, emit=None, operator=None):
+    """Save only the current website or Minecraft content a restore will affect.
+
+    affected contains paths inside the backup tree, for example website/index.html or
+    minecraft/world. The dated archive is kept with the other backups and is not pruned here.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    path = ""
+    try:
+        affected = sorted({_check_member_path(member) for member in affected})
+        if not affected:
+            raise ValueError("Choose the website or Minecraft content to save before restoring.")
+        roots = {member.split("/", 1)[0] for member in affected}
+        targets = {
+            "website": os.path.abspath(os.path.expanduser(site_folder)) if site_folder else "",
+            "minecraft": os.path.abspath(os.path.expanduser(server_folder)) if server_folder else "",
+        }
+        for root in roots:
+            if not targets[root]:
+                raise RuntimeError(f"There is no {root} folder to save before restoring.")
+
+        folder = backup_folder()
+        os.makedirs(folder, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d-%H%M%S", time.localtime())
+        path = os.path.join(folder, f"{BACKUP_PREFIX}{stamp}-safety.tar.gz")
+        counter = 2
+        while os.path.exists(path):
+            path = os.path.join(folder, f"{BACKUP_PREFIX}{stamp}-safety-{counter}.tar.gz")
+            counter += 1
+
+        manifest = {
+            "created": format_time(time.time()),
+            "operator": operator or operator_name(),
+            "website": targets["website"] if "website" in roots else "",
+            "minecraft": targets["minecraft"] if "minecraft" in roots else "",
+            "purpose": "safety copy before restore",
+        }
+        say(f"Writing a safety copy to {path}")
+        with tarfile.open(path, "w:gz") as tar:
+            for root in BACKUP_TREES:
+                if root not in roots:
+                    continue
+                root_info = tarfile.TarInfo(root + "/")
+                root_info.type = tarfile.DIRTYPE
+                root_info.mode = 0o755
+                root_info.mtime = int(time.time())
+                tar.addfile(root_info)
+                root_path = targets[root]
+                members = [member for member in affected
+                           if member == root or member.startswith(root + "/")]
+                for member in members:
+                    if member == root:
+                        if os.path.isdir(root_path):
+                            for name in sorted(os.listdir(root_path)):
+                                tar.add(os.path.join(root_path, name),
+                                        arcname=f"{root}/{name}")
+                        continue
+                    relative = member.split("/", 1)[1]
+                    current = os.path.join(root_path, *relative.split("/"))
+                    if os.path.lexists(current):
+                        tar.add(current, arcname=member)
+                    else:
+                        say(f"There is no current {member} to save; the dated safety copy will "
+                            "still record the affected folder.")
+
+            data = json.dumps(manifest, indent=1).encode("utf-8")
+            info = tarfile.TarInfo(BACKUP_MANIFEST)
+            info.size = len(data)
+            info.mtime = int(time.time())
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(data))
+        size = os.path.getsize(path)
+        say(f"Safety copy saved to {path} ({_backup_size_text(size)}).")
+        log_action("backup", f"Safety copy before restore saved to {path} "
+                              f"({_backup_size_text(size)})", operator)
+        return path
+    except Exception as exc:
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        say(f"The safety backup could not be saved: {exc}")
+        _record_action_safely("backup", f"Safety copy before restore failed: {exc}", operator)
+        raise RuntimeError(f"The safety backup could not be saved: {exc}") from exc
+
+
+def _prepare_restore_safety(site_folder, server_folder, affected, emit, operator):
+    try:
+        return create_restore_safety_backup(site_folder, server_folder, affected, emit, operator)
+    except Exception as exc:
+        _record_action_safely("restore", f"Restore not performed because its safety backup "
+                                          f"failed: {exc}", operator)
+        raise RuntimeError("The safety backup could not be saved, so the restore was not "
+                           f"performed: {exc}") from exc
+
+
+def restore_backup_with_safety(path, site_folder=None, server_folder=None, emit=None,
+                               operator=None):
+    """Make a dated copy of current restore targets, then restore the selected whole archive."""
+    say = emit if emit is not None else (lambda _line: None)
+    manifest = read_backup_manifest(path)
+    targets = {
+        "website": site_folder or manifest.get("website") or "",
+        "minecraft": server_folder or manifest.get("minecraft") or "",
+    }
+    try:
+        roots = {item["path"].split("/", 1)[0] for item in backup_index(path)
+                 if item["path"].split("/", 1)[0] in BACKUP_TREES}
+    except Exception:
+        roots = set()
+    affected = sorted(roots or {root for root, target in targets.items() if target})
+    safety_path = _prepare_restore_safety(targets["website"], targets["minecraft"],
+                                          affected, say, operator)
+    try:
+        restored = restore_backup(path, site_folder, server_folder, say, operator)
+    except Exception as exc:
+        _record_action_safely("restore", f"Restore failed; safety copy saved at {safety_path}: "
+                                          f"{exc}", operator)
+        raise RuntimeError(f"The safety copy was saved to {safety_path}, but the restore failed: "
+                           f"{exc}") from exc
+    return {"restored": restored, "safety_backup": safety_path}
+
+
+def restore_backup_file_with_safety(backup_path, member, site_folder=None, server_folder=None,
+                                    emit=None, operator=None):
+    """Save the current selected file or folder, then put the archive's copy back."""
+    say = emit if emit is not None else (lambda _line: None)
+    member = _check_member_path(member)
+    manifest = read_backup_manifest(backup_path)
+    targets = {
+        "website": site_folder or manifest.get("website") or "",
+        "minecraft": server_folder or manifest.get("minecraft") or "",
+    }
+    safety_path = _prepare_restore_safety(targets["website"], targets["minecraft"],
+                                          [member], say, operator)
+    try:
+        destination = restore_backup_file(backup_path, member, site_folder, server_folder,
+                                          say, operator)
+    except Exception as exc:
+        _record_action_safely("restore", f"Restore of {member} failed; safety copy saved at "
+                                          f"{safety_path}: {exc}", operator)
+        raise RuntimeError(f"The safety copy was saved to {safety_path}, but restoring {member} "
+                           f"failed: {exc}") from exc
+    return {"destination": destination, "safety_backup": safety_path}
 
 
 # -------------------------------------------------------------- storage
@@ -4191,7 +5275,7 @@ def _systemd_quote(text):
     return f'"{text}"'
 
 
-def server_service_units(server_folder, java_path):
+def server_service_units(server_folder, java_path, memory_gb=None):
     """(service text, timer text) that keep this Minecraft server running with systemd.
 
     The timer starts the server after the computer starts, and the service asks
@@ -4199,7 +5283,8 @@ def server_service_units(server_folder, java_path):
     """
     folder = os.path.abspath(os.path.expanduser(server_folder))
     jar = os.path.join(folder, SERVER_JAR)
-    command = " ".join([_systemd_quote(java_path), "-Xmx2G", "-Xms1G", "-jar",
+    flags = server_java_flags(memory_gb)
+    command = " ".join([_systemd_quote(java_path), *flags, "-jar",
                         _systemd_quote(jar), "--nogui"])
     service = (
         "[Unit]\n"
@@ -4243,7 +5328,7 @@ def server_service_state():
     return "running" if state in ("active", "activating", "reloading") else "stopped"
 
 
-def install_server_service(server_folder, mc_version, emit=None):
+def install_server_service(server_folder, mc_version, emit=None, memory_gb=None):
     """Write and switch on the systemd user service and timer for the Minecraft server."""
     say = emit if emit is not None else (lambda _line: None)
     folder = os.path.abspath(os.path.expanduser(server_folder))
@@ -4255,7 +5340,7 @@ def install_server_service(server_folder, mc_version, emit=None):
     if not version:
         raise RuntimeError("Type the Minecraft version of your server first, for example 1.21.4.")
     java = ensure_java(default_java_major(version), say)
-    service, timer = server_service_units(folder, java)
+    service, timer = server_service_units(folder, java, memory_gb)
     os.makedirs(SYSTEMD_USER_DIR, exist_ok=True)
     for suffix, text in (("service", service), ("timer", timer)):
         path = server_unit_path(suffix)
@@ -4451,4 +5536,297 @@ def save_folders(site_folder, server_folder):
     os.replace(part, path)
 
 
+# -------------------------------------------------- when something needs attention
 
+ATTENTION_FILE = "attention.json"
+ATTENTION_KEEP = 200              # announced events remembered at most
+FAIL2BAN_LOG = "/var/log/fail2ban.log"
+BAN_LOG_RE = re.compile(
+    r"\[\s*(?P<jail>[A-Za-z0-9_.-]+)\s*\]\s+(?P<action>Ban|Unban)\s+(?P<ip>\S+)\s*$")
+
+
+def attention_file():
+    return os.path.join(CONFIG_DIR, ATTENTION_FILE)
+
+
+def read_attention():
+    """The switch and the events already announced: {'enabled', 'announced', 'ban_log_offset'}."""
+    state = {"enabled": False, "announced": {}, "ban_log_offset": -1}
+    try:
+        with open(attention_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    state["enabled"] = bool(data.get("enabled"))
+    announced = data.get("announced")
+    if isinstance(announced, dict):
+        state["announced"] = {str(key): float(when) for key, when in announced.items()
+                              if isinstance(when, (int, float))}
+    try:
+        state["ban_log_offset"] = max(-1, int(data.get("ban_log_offset", -1)))
+    except (TypeError, ValueError):
+        state["ban_log_offset"] = -1
+    return state
+
+
+def write_attention(state):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = attention_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(part, attention_file())
+
+
+def set_attention_enabled(enabled):
+    """Save the switch on the Home page in the app's config folder."""
+    state = read_attention()
+    state["enabled"] = bool(enabled)
+    write_attention(state)
+    return state
+
+
+def describe_attention(enabled=None):
+    """What the card under the switch says, in plain words."""
+    if enabled is None:
+        enabled = read_attention()["enabled"]
+    if not has_tool("notify-send"):
+        return ("notify-send is not installed, so no desktop message can appear. Install it "
+                "with: sudo apt install libnotify-bin")
+    if not enabled:
+        return ("Off. Turn this on to get a desktop message when a scheduled job needs a look, "
+                "a disk drops below the warning line, or a new address is blocked.")
+    return ("On. A desktop message appears when a scheduled job needs a look, a disk drops "
+            "below the storage warning line, or a new address is blocked. Each thing is told "
+            "once.")
+
+
+def _attention_schedule_events(state):
+    """Scheduled jobs whose last run needs a look, and forgetting the ones that are fine now."""
+    events = []
+    changed = False
+    failing = {}
+    for job, entry in (read_schedule().get("last") or {}).items():
+        if not isinstance(entry, dict) or entry.get("ok", True):
+            continue
+        when = str(entry.get("when") or "").strip()
+        key = f"schedule|{job}|{when}"
+        failing[key] = (job, entry)
+    for key in list(state["announced"]):
+        if key.startswith("schedule|") and key not in failing:
+            del state["announced"][key]
+            changed = True
+    for key, (job, entry) in failing.items():
+        if key in state["announced"]:
+            continue
+        name = SCHEDULE_JOB_NAMES.get(job, job)
+        detail = str(entry.get("detail") or "").strip().rstrip(".")
+        body = f"The scheduled {name.lower()} needs a look"
+        body += f": {detail}." if detail else "."
+        events.append({"key": key, "title": "m73mz: a scheduled job needs a look",
+                       "body": body})
+    return events, changed
+
+
+def _attention_storage_events(state):
+    """Disks under the storage warning line; a disk that is fine again can tell again later."""
+    events = []
+    changed = False
+    saved = saved_folders()
+    folders = [os.path.expanduser("~"),
+               os.path.expanduser(saved.get("website") or default_site_folder()),
+               os.path.expanduser(saved.get("minecraft") or default_minecraft_folder())]
+    seen = set()
+    for folder in folders:
+        path = os.path.abspath(folder)
+        probe = path
+        while not os.path.exists(probe):
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                break
+            probe = parent
+        try:
+            device = os.stat(probe).st_dev
+            usage = shutil.disk_usage(probe)
+        except OSError:
+            continue
+        if device in seen:
+            continue
+        seen.add(device)
+        key = f"storage|{device}"
+        if not storage_is_low(usage.free, usage.total):
+            if key in state["announced"]:
+                del state["announced"][key]
+                changed = True
+            continue
+        if key in state["announced"]:
+            continue
+        events.append({
+            "key": key,
+            "title": "m73mz: a disk is nearly full",
+            "body": (f"The disk holding {path} has only {format_size(usage.free)} free of "
+                     f"{format_size(usage.total)}, below the warning line. Free some space "
+                     "soon."),
+        })
+    return events, changed
+
+
+def _attention_ban_events(state):
+    """New addresses fail2ban blocked, read from its log without asking for a password."""
+    events = []
+    changed = False
+    try:
+        info = os.stat(FAIL2BAN_LOG)
+    except OSError:
+        return events, changed
+    offset = int(state.get("ban_log_offset", -1))
+    if offset < 0:
+        state["ban_log_offset"] = info.st_size      # only bans from now on are new
+        return events, True
+    if info.st_size < offset:                       # the log was rotated
+        offset = 0
+    if info.st_size == offset:
+        return events, changed
+    try:
+        with open(FAIL2BAN_LOG, "rb") as fh:
+            fh.seek(offset)
+            chunk = fh.read(256 * 1024)
+    except OSError:
+        return events, changed
+    end = chunk.rfind(b"\n")
+    if end == -1:
+        return events, changed                     # wait until the last line is complete
+    state["ban_log_offset"] = offset + end + 1
+    changed = True
+    labels = dict(INTRUSION_JAILS)
+    for line in chunk[:end].decode("utf-8", errors="replace").splitlines():
+        match = BAN_LOG_RE.search(line)
+        if not match:
+            continue
+        jail, action, ip = match.group("jail"), match.group("action"), match.group("ip")
+        key = f"ban|{jail}|{ip}"
+        if action == "Unban":
+            if key in state["announced"]:
+                del state["announced"][key]
+            continue
+        if key in state["announced"]:
+            continue
+        events.append({
+            "key": key,
+            "title": "m73mz: a new address was blocked",
+            "body": (f"Intrusion blocking blocked {ip} on {labels.get(jail, jail)} because it "
+                     "kept trying."),
+        })
+    return events, changed
+
+
+def check_attention(emit=None):
+    """Send one desktop message for each new thing that needs attention.
+
+    Nothing is sent while the switch on the Home page is off. Returns what was announced.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    state = read_attention()
+    if not state["enabled"]:
+        return []
+    now = time.time()
+    events, changed = [], False
+    for check in (_attention_schedule_events, _attention_storage_events,
+                  _attention_ban_events):
+        found, touched = check(state)
+        events += found
+        changed = changed or touched
+    announced = []
+    for event in events:
+        try:
+            send_notification(event["title"], event["body"], say)
+        except Exception as exc:  # the same event is tried again next time
+            say(f"The desktop message could not be shown: {exc}")
+            continue
+        state["announced"][event["key"]] = now
+        announced.append(event)
+        changed = True
+    remembered = state["announced"]
+    if len(remembered) > ATTENTION_KEEP:
+        for key in sorted(remembered, key=remembered.get)[:len(remembered) - ATTENTION_KEEP]:
+            del remembered[key]
+        changed = True
+    if changed:
+        write_attention(state)
+    return announced
+
+
+
+
+
+
+# --------------------------------------------------- minecraft server use
+
+def _proc_file(pid, name):
+    try:
+        with open(f"/proc/{int(pid)}/{name}", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except (OSError, ValueError):
+        return ""
+
+
+def cpu_ticks(stat_text):
+    """The user and system CPU time of a process (utime + stime), or None if unreadable."""
+    if ")" not in stat_text:
+        return None
+    fields = stat_text.rsplit(")", 1)[1].split()
+    if len(fields) < 13:
+        return None
+    try:
+        return int(fields[11]) + int(fields[12])
+    except ValueError:
+        return None
+
+
+def server_service_pid():
+    """The process id of the server running as the background service, or None."""
+    if not has_tool("systemctl"):
+        return None
+    proc = run([shutil.which("systemctl"), "--user", "show", "--property", "MainPID",
+                "--value", f"{SERVER_UNIT}.service"], timeout=30)
+    try:
+        pid = int((proc.stdout or "").strip())
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
+
+
+def process_metrics(pid, sample_seconds=0.2):
+    """Memory and CPU use of one process, read from /proc.
+
+    Returns {"pid": pid, "memory": bytes, "cpu_percent": percent of one core, or None}.
+    Raises RuntimeError when the process is gone or its use cannot be read here.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        raise RuntimeError("The process id is missing.")
+    if pid <= 0:
+        raise RuntimeError("The process id is missing.")
+    statm = _proc_file(pid, "statm")
+    first = cpu_ticks(_proc_file(pid, "stat"))
+    if not statm or first is None:
+        raise RuntimeError(f"Resource use for process {pid} is not available.")
+    fields = statm.split()
+    try:
+        pages = int(fields[1])
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        ticks_per_second = os.sysconf("SC_CLK_TCK")
+    except (IndexError, ValueError, AttributeError, OSError):
+        raise RuntimeError("Resource use is not available on this computer.")
+    memory = pages * page_size
+    start = time.monotonic()
+    time.sleep(sample_seconds)
+    second = cpu_ticks(_proc_file(pid, "stat"))
+    elapsed = time.monotonic() - start
+    cpu_percent = None
+    if second is not None and elapsed > 0:
+        used = max(0.0, (second - first) / float(ticks_per_second) / elapsed * 100.0)
+        cpu_percent = round(used, 1)
+    return {"pid": pid, "memory": memory, "cpu_percent": cpu_percent}

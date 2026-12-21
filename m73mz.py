@@ -720,10 +720,28 @@ class HomePage(ttk.Frame):
                                            command=lambda: self.check_updates(force=True))
         self.update_check_btn.grid(row=0, column=1, padx=(10, 0))
 
+        self._backing_up = False
+        self.backup_card = tk.Frame(page, bg=CARD_BG, highlightthickness=1,
+                                    highlightbackground=BORDER)
+        self.backup_card.grid(row=5, column=0, sticky="ew", pady=(12, 4))
+        self.backup_card.columnconfigure(0, weight=1)
+        self.backup_title = tk.Label(self.backup_card, text="Backups", font=FONT_BOLD,
+                                      bg=CARD_BG, fg=TEXT, anchor="w")
+        self.backup_title.grid(row=0, column=0, sticky="w", padx=18, pady=(16, 0))
+        self.backup_note = tk.Label(self.backup_card, text="", font=FONT, bg=CARD_BG, fg=MUTED,
+                                     anchor="w", justify="left", wraplength=760)
+        self.backup_note.grid(row=1, column=0, sticky="w", padx=18, pady=(8, 0))
+        self.backup_now_btn = ttk.Button(self.backup_card, text="Back up now",
+                                          style="Big.TButton", command=self.back_up_now)
+        self.backup_now_btn.grid(row=2, column=0, sticky="w", padx=18, pady=(12, 16))
+        self.refresh_backup()
+
         self.storage = StoragePanel(page, lambda: os.path.expanduser("~"),
                                    "Storage on this computer")
-        self.storage.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        self.storage.grid(row=6, column=0, sticky="ew", pady=(12, 0))
         self._build_autostart(page)
+        self._build_attention(page)
+        self._build_minecraft(page)
         self.scroll.bind_wheel()
 
         self._update_job = None
@@ -762,7 +780,7 @@ class HomePage(ttk.Frame):
         """The setting that opens m73mz by itself when the computer logs in."""
         self._autostart = be.read_autostart()
         card = ttk.Frame(page, style="Card.TFrame", padding=18)
-        card.grid(row=6, column=0, sticky="ew", pady=(12, 4))
+        card.grid(row=7, column=0, sticky="ew", pady=(12, 4))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text="Start m73mz with the computer",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -819,6 +837,170 @@ class HomePage(ttk.Frame):
             text = f"{message} {text}"
         self.autostart_note.configure(
             text=text, fg=STATUS_COLORS.get(kind, STATUS_COLORS["info"])[1])
+
+    def _build_attention(self, page):
+        """The one switch that turns desktop messages about things that need attention on or off."""
+        card = ttk.Frame(page, style="Card.TFrame", padding=18)
+        card.grid(row=8, column=0, sticky="ew", pady=(12, 4))
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text="Tell me when something needs attention",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.attention_var = tk.BooleanVar(value=be.read_attention()["enabled"])
+        ttk.Checkbutton(card, text="Show a desktop message when something needs a look",
+                        variable=self.attention_var, style="Card.TCheckbutton",
+                        command=self.save_attention).grid(row=1, column=0, sticky="w",
+                                                         pady=(10, 0))
+        self.attention_note = tk.Label(card, text="", font=FONT_SMALL, bg=CARD_BG, fg=MUTED,
+                                        anchor="w", justify="left", wraplength=780)
+        self.attention_note.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self._show_attention_note()
+
+    def save_attention(self):
+        """Remember the switch in the app's config folder and announce anything new."""
+        enabled = bool(self.attention_var.get())
+        try:
+            be.set_attention_enabled(enabled)
+        except OSError as exc:
+            self._show_attention_note(message=f"The choice could not be saved: {exc}")
+            return
+        self.check_attention()
+
+    def _show_attention_note(self, message=""):
+        text = be.describe_attention(self.attention_var.get())
+        if message:
+            text = f"{message} {text}"
+        missing = not be.has_tool("notify-send")
+        colour = AMBER if missing else MUTED
+        self.attention_note.configure(text=text, fg=colour)
+
+    def check_attention(self):
+        """Send a desktop message for anything new that needs attention."""
+        try:
+            be.check_attention()
+        except Exception as exc:
+            self._show_attention_note(message=f"The desktop message could not be sent: {exc}")
+            return
+        self._show_attention_note()
+
+    def _build_minecraft(self, page):
+        """Whether the Minecraft server runs and who is on it, with a Start or Stop button."""
+        self._mc_players_job = None
+        self._mc_players_folder = ""
+        self._mc_running = False
+        self._mc_folder = ""
+        self.minecraft_card = tk.Frame(page, bg=CARD_BG, highlightthickness=1,
+                                      highlightbackground=BORDER)
+        self.minecraft_card.grid(row=9, column=0, sticky="ew", pady=(12, 4))
+        self.minecraft_card.columnconfigure(0, weight=1)
+        header = tk.Frame(self.minecraft_card, bg=CARD_BG)
+        header.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 0))
+        header.columnconfigure(0, weight=1)
+        tk.Label(header, text="Minecraft server", font=FONT_BOLD, bg=CARD_BG, fg=TEXT,
+                 anchor="w").grid(row=0, column=0, sticky="w")
+        self.minecraft_card_badge = tk.Label(header, text="", font=FONT_TINY, padx=10, pady=4)
+        self.minecraft_card_badge.grid(row=0, column=1, sticky="e")
+        self.minecraft_card_note = tk.Label(self.minecraft_card, text="", font=FONT, bg=CARD_BG,
+                                           fg=MUTED, anchor="w", justify="left",
+                                           wraplength=760)
+        self.minecraft_card_note.grid(row=1, column=0, sticky="w", padx=18, pady=(8, 0))
+        self.minecraft_card_btn = ttk.Button(self.minecraft_card, text="Start the server",
+                                             style="Big.TButton",
+                                             command=self.change_minecraft, state="disabled")
+        self.minecraft_card_btn.grid(row=2, column=0, sticky="w", padx=18, pady=(12, 16))
+        self.app.server_folder.trace_add("write", lambda *_args: self.refresh_minecraft())
+
+    def _set_mc_badge(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.minecraft_card_badge.configure(text=text, bg=bg, fg=fg)
+
+    def refresh_minecraft(self):
+        """Read whether the server runs, who is on it, and which folder it uses."""
+        folder = os.path.expanduser(self.app.server_folder.get().strip() or "~")
+        page = getattr(self.app, "pages", {}).get("server")
+        running = bool(page is not None and (page.server.running or page._service_running()))
+        busy = bool(page is not None and page._transitioning)
+        installed = be.server_installed(folder)
+        self._mc_running = running
+        self._mc_folder = folder
+        if running:
+            self._set_mc_badge("Running", "ok")
+            self.minecraft_card_btn.configure(text="Stop the server")
+            self.minecraft_card_btn.state(["disabled"] if busy else ["!disabled"])
+            if busy:
+                self.minecraft_card_note.configure(
+                    text=f"Folder: {folder}\nThe server is starting or stopping. "
+                         "Please wait a moment.")
+            else:
+                self.minecraft_card_note.configure(
+                    text=f"Folder: {folder}\nChecking who is on the server right now…")
+                self._check_mc_players(folder)
+        elif installed:
+            self._set_mc_badge("Stopped", "info")
+            self.minecraft_card_btn.configure(text="Start the server")
+            self.minecraft_card_btn.state(["disabled"] if busy else ["!disabled"])
+            self.minecraft_card_note.configure(
+                text=f"Folder: {folder}\n"
+                     + ("The server is starting or stopping. Please wait a moment." if busy
+                        else "The server is stopped."))
+        else:
+            self._set_mc_badge("Not installed", "warn")
+            self.minecraft_card_btn.configure(text="Start the server")
+            self.minecraft_card_btn.state(["disabled"])
+            self.minecraft_card_note.configure(
+                text=f"Folder: {folder}\nThe server still has to be installed. Open "
+                     "“Minecraft server” to install it.")
+
+    def _check_mc_players(self, folder):
+        if self._mc_players_job is not None:
+            return
+        self._mc_players_folder = folder
+        job = Job(self, QuietLog(), [], lambda emit: be.online_players(folder),
+                  on_finish=self._mc_players_checked, on_error=self._mc_players_failed)
+        self._mc_players_job = job
+        job.start()
+
+    def _mc_players_checked(self, players):
+        self._mc_players_job = None
+        folder = os.path.expanduser(self.app.server_folder.get().strip() or "~")
+        if not self._mc_running:
+            return
+        if folder != self._mc_players_folder:
+            self.refresh_minecraft()
+            return
+        count = len(players or [])
+        if count == 1:
+            text = "1 player is on the server right now."
+        elif count:
+            text = f"{count} players are on the server right now."
+        else:
+            text = "Nobody is playing on the server right now."
+        self.minecraft_card_note.configure(text=f"Folder: {self._mc_folder}\n{text}")
+
+    def _mc_players_failed(self, exc):
+        self._mc_players_job = None
+        folder = os.path.expanduser(self.app.server_folder.get().strip() or "~")
+        if not self._mc_running:
+            return
+        if folder != self._mc_players_folder:
+            self.refresh_minecraft()
+            return
+        enabled, _port, _password = be.rcon_settings(self._mc_folder)
+        if isinstance(exc, be.RconError) and not enabled:
+            text = "Players right now cannot be checked while RCON is switched off."
+        else:
+            text = f"Players right now cannot be checked: {exc}"
+        self.minecraft_card_note.configure(text=f"Folder: {self._mc_folder}\n{text}")
+
+    def change_minecraft(self):
+        """Do the same as the Start or Stop button on the Minecraft server page."""
+        page = getattr(self.app, "pages", {}).get("server")
+        if page is None or page._transitioning:
+            return
+        if page.server.running or page._service_running():
+            page.stop()
+        else:
+            page.start()
+        self.refresh_minecraft()
 
     def open_firewall(self):
         """Open the firewall page; if the firewall is not on yet, turn it on from here."""
@@ -889,7 +1071,56 @@ class HomePage(ttk.Frame):
             self._set_badge(self.security_badge, "Not checked", "info")
 
         self.storage.refresh()
+        self.refresh_backup()
         self.check_updates()
+        self._show_attention_note()
+        self.refresh_minecraft()
+
+    def refresh_backup(self):
+        """The Backups card turns amber while there is no fresh backup."""
+        info = be.backup_reminder()
+        if info["needed"]:
+            bg, fg = STATUS_COLORS["warn"]
+            self.backup_card.configure(bg=bg, highlightbackground=fg)
+            self.backup_title.configure(bg=bg, fg=fg)
+            self.backup_note.configure(bg=bg, fg=fg, text=info["text"])
+        else:
+            self.backup_card.configure(bg=CARD_BG, highlightbackground=BORDER)
+            self.backup_title.configure(bg=CARD_BG, fg=TEXT)
+            self.backup_note.configure(bg=CARD_BG, fg=MUTED, text=info["text"])
+        self.backup_now_btn.state(["disabled"] if self._backing_up else ["!disabled"])
+
+    def back_up_now(self):
+        """Make a backup the same way the Backups page does, with the folders kept there."""
+        if self._backing_up:
+            return
+        site = os.path.expanduser(self.app.site_folder.get().strip() or "~")
+        server = os.path.expanduser(self.app.server_folder.get().strip() or "~")
+        page = getattr(self.app, "pages", {}).get("server")
+        running = bool(page is not None and page.server.running)
+        self._backing_up = True
+        self.backup_now_btn.state(["disabled"])
+        self.backup_note.configure(text="Saving your website and your Minecraft world…")
+
+        def work(emit):
+            if running:
+                emit("The Minecraft server is still running, so its world can change while it "
+                     "is copied. Stop the server first for a completely still copy.")
+            return be.create_backup(site, server, emit)
+
+        Job(self, QuietLog(), [], work, on_finish=self._backup_made,
+            on_error=self._backup_failed).start()
+
+    def _backup_made(self, path):
+        self._backing_up = False
+        self.refresh_backup()
+        if not path:
+            self.backup_note.configure(text="The backup could not be made. Try again.")
+
+    def _backup_failed(self, exc):
+        self._backing_up = False
+        self.refresh_backup()
+        self.backup_note.configure(text=f"The backup could not be made: {exc}")
 
     def check_updates(self, force=False):
         """Ask GitHub which version is newest; at most once a day unless force is set."""
@@ -1044,6 +1275,16 @@ class FirewallPage(BasePage):
         self.delete_btn = ttk.Button(btns, text="Remove rule", command=self.delete_rule)
         self.delete_btn.grid(row=0, column=1, padx=(8, 0))
 
+        ttk.Label(adv, text="Source IP address or CIDR:", style="Card.TLabel").grid(
+            row=5, column=0, sticky="w", pady=(12, 0))
+        self.source = tk.StringVar(value="")
+        self.source_entry = ttk.Entry(adv, textvariable=self.source, width=38)
+        self.source_entry.grid(row=5, column=1, columnspan=2, sticky="w", padx=(10, 0),
+                               pady=(12, 0))
+        self.source_add_btn = ttk.Button(adv, text="Add address rule",
+                                         command=self.add_source_rule)
+        self.source_add_btn.grid(row=6, column=0, sticky="w", pady=(10, 0))
+
         rules_card = ttk.Frame(self.body, style="Card.TFrame", padding=(16, 12))
         rules_card.grid(row=3, column=0, sticky="ew", pady=(16, 0))
         rules_card.columnconfigure(0, weight=1)
@@ -1078,7 +1319,8 @@ class FirewallPage(BasePage):
         self._rules = {}
 
     def _action_buttons(self):
-        return [self.on_btn, self.off_btn, self.apply_btn, self.add_btn, self.delete_btn]
+        return [self.on_btn, self.off_btn, self.apply_btn, self.add_btn, self.delete_btn,
+                self.source_add_btn]
 
     def _rule_buttons(self):
         return [self.rules_btn, self.remove_rule_btn]
@@ -1223,6 +1465,29 @@ class FirewallPage(BasePage):
                      "Adding the rule… Please enter your password if asked.",
                      on_finish=lambda code: self._adv_done(code, "The rule was added."))
 
+    def add_source_rule(self):
+        action = self.ACTION_MAP.get(self.action.get(), "allow")
+        proto = self.PROTO_MAP.get(self.proto.get(), "tcp")
+        try:
+            rule = be.firewall_source_rule(action, self.port.get(), proto, self.source.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        if not messagebox.askyesno(
+                "Add this address rule?",
+                "This exact rule will be added to the firewall:\n\n"
+                f"{rule['command']}\n\nAdd it?"):
+            return
+        self.run_job(
+            lambda emit: be.firewall_add_source_rule(
+                rule["action"], rule["port"], rule["protocol"], rule["source"], emit),
+            self._action_buttons(),
+            "Adding the address rule… Please enter your password if asked.",
+            on_finish=self._after_source_rule)
+
+    def _after_source_rule(self, status):
+        self._show_rules(status, message="The address rule was added. The rules above are refreshed.")
+
     def delete_rule(self):
         action = self.ACTION_MAP.get(self.action.get(), "allow")
         proto = self.PROTO_MAP.get(self.proto.get(), "tcp")
@@ -1339,6 +1604,7 @@ class SecurityPage(BasePage):
         self._update_integrity_summary()
         self._refresh_intrusion_view()
         self._refresh_ssh_panel()
+        self._refresh_recent_ssh_logins()
 
     def save_report(self):
         """Save the report into the home folder; without a checkup, run one first."""
@@ -1374,6 +1640,66 @@ class SecurityPage(BasePage):
             be.open_file(self._report_path)
         except Exception as exc:
             self.set_status(f"The report could not be opened: {exc}", "bad")
+
+    def _build_recent_ssh_logins(self):
+        card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
+        card.grid(row=4, column=0, sticky="ew", pady=(0, 12))
+        card.columnconfigure(0, weight=1)
+        heading = ttk.Frame(card, style="CardInner.TFrame")
+        heading.grid(row=0, column=0, sticky="ew")
+        heading.columnconfigure(0, weight=1)
+        ttk.Label(heading, text="Recent SSH logins", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.ssh_log_refresh_btn = ttk.Button(
+            heading, text="Refresh", command=self._refresh_recent_ssh_logins)
+        self.ssh_log_refresh_btn.grid(row=0, column=1, sticky="e")
+        ttk.Label(card, style="CardMuted.TLabel", wraplength=540, justify="left",
+                  text="Recent successful and failed remote logins. Passwords and key details "
+                       "are never shown.").grid(row=1, column=0, sticky="w", pady=(4, 8))
+
+        table = ttk.Frame(card, style="CardInner.TFrame")
+        table.grid(row=2, column=0, sticky="ew")
+        table.columnconfigure(0, weight=1)
+        self.ssh_logins = ttk.Treeview(
+            table, columns=("time", "username", "address", "result"), show="headings",
+            height=6, selectmode="browse")
+        for column, title, width in (("time", "Time", 170), ("username", "Username", 130),
+                                     ("address", "Source address", 210), ("result", "Result", 100)):
+            self.ssh_logins.heading(column, text=title)
+            self.ssh_logins.column(column, width=width, anchor="w")
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.ssh_logins.yview)
+        self.ssh_logins.configure(yscrollcommand=scroll.set)
+        self.ssh_logins.grid(row=0, column=0, sticky="ew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.ssh_log_status = tk.StringVar(value="")
+        ttk.Label(card, textvariable=self.ssh_log_status, style="CardMuted.TLabel",
+                  wraplength=540, justify="left").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self._refresh_recent_ssh_logins()
+
+    def _refresh_recent_ssh_logins(self):
+        if not hasattr(self, "ssh_logins"):
+            return
+        self.ssh_log_refresh_btn.state(["disabled"])
+        self.ssh_log_status.set("Reading the system authentication log…")
+        self.ssh_logins.delete(*self.ssh_logins.get_children())
+        try:
+            report = be.recent_ssh_logins()
+        except Exception:
+            report = {"available": False,
+                      "message": "The system authentication log is unavailable because it "
+                                 "could not be read.",
+                      "attempts": []}
+        if not report.get("available"):
+            self.ssh_log_status.set(report.get(
+                "message", "The system authentication log could not be read."))
+        else:
+            for item in report.get("attempts") or []:
+                self.ssh_logins.insert(
+                    "", "end", values=(item["time"], item["username"], item["address"],
+                                        item["result"]))
+            self.ssh_log_status.set(report.get("message") or
+                                    "No recent SSH login attempts were found.")
+        self.ssh_log_refresh_btn.state(["!disabled"])
 
     def _build_ssh_keys(self):
         card = ttk.Frame(self.scroll.inner, style="Card.TFrame", padding=14)
@@ -2069,12 +2395,13 @@ class SecurityPage(BasePage):
         self._build_intrusion()
         self._build_ssh_keys()
         self._build_integrity()
+        self._build_recent_ssh_logins()
         if not self._results:
             ttk.Label(self.scroll.inner, text="Nothing has been checked yet.").grid(
-                row=4, column=0, sticky="w")
+                row=5, column=0, sticky="w")
             self.scroll.bind_wheel()
             return
-        for index, item in enumerate(self._results, 4):
+        for index, item in enumerate(self._results, 5):
             self._add_row(index, item)
         self.scroll.bind_wheel()
 
@@ -2953,6 +3280,7 @@ class MinecraftPage(BasePage):
         self._browser_files = []  # the Modrinth search results shown in the list
         self._installed_rows = []
         self._changed = set()  # plugin filenames changed here that need a server restart
+        self._updates = {}  # plugin filename -> the newer release found by the check
 
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
@@ -3034,6 +3362,15 @@ class MinecraftPage(BasePage):
         self.remove_btn.grid(row=0, column=2, padx=(8, 0))
         self.refresh_btn = ttk.Button(row9, text="Refresh list", command=self.refresh_installed)
         self.refresh_btn.grid(row=0, column=3, padx=(8, 0))
+
+        row10 = ttk.Frame(self.body)
+        row10.grid(row=10, column=0, sticky="w", pady=(8, 0))
+        self.check_updates_btn = ttk.Button(row10, text="Check for updates",
+                                            command=self.check_updates)
+        self.check_updates_btn.grid(row=0, column=0)
+        self.update_btn = ttk.Button(row10, text="Update selected plugin",
+                                      command=self.update_selected, state="disabled")
+        self.update_btn.grid(row=0, column=1, padx=(8, 0))
         self._job_running = False
 
         self.set_status("Search for a plugin above, or look at the plugins already in your "
@@ -3048,9 +3385,10 @@ class MinecraftPage(BasePage):
         self.refresh_installed()
 
     def _job_buttons(self):
-        buttons = [self.find_btn, self.search_btn, self.install_btn, self.refresh_btn]
-        buttons += [b for b in (self.enable_btn, self.disable_btn, self.remove_btn)
-                    if not b.instate(["disabled"])]
+        buttons = [self.find_btn, self.search_btn, self.install_btn, self.refresh_btn,
+                   self.check_updates_btn]
+        buttons += [b for b in (self.enable_btn, self.disable_btn, self.remove_btn,
+                                self.update_btn) if not b.instate(["disabled"])]
         return buttons
 
     def _start_network_job(self, work, busy_text, on_finish, on_error):
@@ -3158,9 +3496,82 @@ class MinecraftPage(BasePage):
         if not filename:
             self._update_installed_buttons()
             return
+        self._updates.pop(filename, None)
         self._mark_changed(filename)
         self.refresh_installed()
         self.set_status(f"{title} was installed. {self._applied_hint()}", "ok")
+
+    def check_updates(self):
+        if self._job_running:
+            return
+        version = self._version()
+        if not version:
+            self.set_status("Type the Minecraft version of your server first, for example "
+                            "1.21.1.", "warn")
+            return
+        folder = self._server_folder()
+        self._start_network_job(
+            lambda emit: be.check_plugin_updates(folder, version, emit),
+            "Checking the installed plugins for updates… Please wait.",
+            self._updates_checked, self._updates_check_failed)
+
+    def _updates_checked(self, report):
+        if report is None:
+            self._update_installed_buttons()
+            return
+        self._updates = {item["filename"]: item for item in report.get("updates") or []}
+        self.refresh_installed()
+        updates = report.get("updates") or []
+        failed = report.get("failed") or []
+        if failed:
+            self.set_status(f"Could not check: {', '.join(failed)}. Check your internet "
+                            "connection, then try again.", "warn")
+            return
+        if updates:
+            self.set_status(f"{len(updates)} plugin(s) have an update. Choose one and press "
+                            "“Update selected plugin”.", "ok")
+            return
+        self.set_status("All the installed Modrinth plugins are up to date.", "ok")
+
+    def _updates_check_failed(self, exc):
+        self._update_installed_buttons()
+        self.set_status(f"Checking the plugins for updates did not work: {exc}", "bad")
+
+    def update_selected(self):
+        item = self._selected_installed()
+        if item is None:
+            self.set_status("Choose a plugin from the list first.", "warn")
+            return
+        update = self._updates.get(item["filename"])
+        if update is None:
+            self.set_status(f"{item['name']} has no update to install.", "info")
+            return
+        version = self._version()
+        if not version:
+            self.set_status("Type the Minecraft version of your server first, for example "
+                            "1.21.1.", "warn")
+            return
+        folder = self._server_folder()
+        self._start_network_job(
+            lambda emit: be.update_plugin(folder, version, update["project_id"],
+                                          item["filename"], emit),
+            f"Updating {item['name']} to {update['latest']}… Please wait.",
+            lambda name: self._update_done(item, update, name), self._update_failed)
+
+    def _update_done(self, item, update, filename):
+        if not filename:
+            self._update_installed_buttons()
+            return
+        self._updates.pop(item["filename"], None)
+        self._updates.pop(filename, None)
+        self._mark_changed(filename)
+        self.refresh_installed()
+        self.set_status(f"{item['name']} was updated to {update['latest']}. The old jar is "
+                        f"kept as a copy ending in .old. {self._applied_hint()}", "ok")
+
+    def _update_failed(self, exc):
+        self._update_installed_buttons()
+        self.set_status(f"The plugin could not be updated: {exc}", "bad")
 
     def _server_running(self):
         page = self.app.pages.get("server")
@@ -3182,9 +3593,15 @@ class MinecraftPage(BasePage):
     def refresh_installed(self):
         self.installed.delete(0, "end")
         self._installed_rows = be.list_installed_plugins(self._server_folder())
+        present = {item["filename"] for item in self._installed_rows}
+        self._updates = {name: info for name, info in self._updates.items()
+                         if name in present}
         for item in self._installed_rows:
             mark = "on" if item["enabled"] else "off"
             line = f"[{mark}] {item['name']}"
+            update = self._updates.get(item["filename"])
+            if update:
+                line += f"  — update {update['latest']} available"
             if item["filename"] in self._changed:
                 line += "  — restart the server to apply"
             self.installed.insert("end", line)
@@ -3210,6 +3627,8 @@ class MinecraftPage(BasePage):
         self.enable_btn.state(["!disabled"] if not busy and not item["enabled"] else ["disabled"])
         self.disable_btn.state(["!disabled"] if not busy and item["enabled"] else ["disabled"])
         self.remove_btn.state(["!disabled"] if not busy else ["disabled"])
+        has_update = not busy and item["filename"] in self._updates
+        self.update_btn.state(["!disabled"] if has_update else ["disabled"])
 
     def set_selected(self, enabled):
         item = self._selected_installed()
@@ -3222,6 +3641,8 @@ class MinecraftPage(BasePage):
             return
         self._changed.discard(item["filename"])
         self._mark_changed(new_name)
+        if item["filename"] in self._updates:
+            self._updates[new_name] = self._updates.pop(item["filename"])
         self.refresh_installed()
         word = "switched on" if enabled else "switched off"
         self.set_status(f"{item['name']} was {word}. {self._applied_hint()}", "ok")
@@ -3264,6 +3685,7 @@ class PlayersPage(BasePage):
         self._refreshing = False
         self._busy = False
         self._buttons = []
+        self._history_refreshing = False
 
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
@@ -3304,10 +3726,33 @@ class PlayersPage(BasePage):
         ttk.Label(self.body, textvariable=self.ops_var, wraplength=700,
                   justify="left").grid(row=6, column=0, sticky="w", pady=(2, 0))
 
+        history_card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 9))
+        history_card.grid(row=7, column=0, sticky="ew", pady=(12, 0))
+        history_card.columnconfigure(0, weight=1)
+        ttk.Label(history_card, text="Who played today", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.history_refresh_btn = ttk.Button(
+            history_card, text="Refresh", command=self._refresh_history)
+        self.history_refresh_btn.grid(row=0, column=1, sticky="e")
+        self.played_today = ttk.Treeview(
+            history_card, columns=("name", "first", "left", "duration"),
+            show="headings", height=3, selectmode="none")
+        for column, heading, width in (("name", "Player", 150),
+                                       ("first", "First joined today", 190),
+                                       ("left", "Last left", 140),
+                                       ("duration", "Time on", 110)):
+            self.played_today.heading(column, text=heading)
+            self.played_today.column(column, width=width, anchor="w")
+        self.played_today.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        self.history_note_var = tk.StringVar(value="Reading today's server logs…")
+        ttk.Label(history_card, textvariable=self.history_note_var, style="CardMuted.TLabel",
+                  wraplength=700, justify="left").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+
         ttk.Label(self.body, text="Change a player", font=SECTION_FONT).grid(
-            row=7, column=0, sticky="w", pady=(16, 4))
+            row=8, column=0, sticky="w", pady=(14, 4))
         row8 = ttk.Frame(self.body)
-        row8.grid(row=8, column=0, sticky="w")
+        row8.grid(row=9, column=0, sticky="w")
         ttk.Label(row8, text="Player name:").grid(row=0, column=0)
         self.name_var = tk.StringVar(value="")
         ttk.Entry(row8, textvariable=self.name_var, width=20).grid(row=0, column=1, padx=(10, 0))
@@ -3315,9 +3760,9 @@ class PlayersPage(BasePage):
                   style="Muted.TLabel").grid(row=0, column=2, padx=(10, 0))
 
         row9 = ttk.Frame(self.body)
-        row9.grid(row=9, column=0, sticky="w", pady=(10, 0))
+        row9.grid(row=10, column=0, sticky="w", pady=(10, 0))
         row10 = ttk.Frame(self.body)
-        row10.grid(row=10, column=0, sticky="w", pady=(8, 0))
+        row10.grid(row=11, column=0, sticky="w", pady=(8, 0))
         for index, (action, label, _done) in enumerate(self.ACTIONS):
             target = row9 if index < 4 else row10
             column = index if index < 4 else index - 4
@@ -3328,6 +3773,7 @@ class PlayersPage(BasePage):
 
         self.set_status("Type a player name, or double-click someone in the list above.", "info")
         self._refresh_lists()
+        self._refresh_history()
         self.after(2000, self._poll)
 
     def _action_buttons(self):
@@ -3345,9 +3791,11 @@ class PlayersPage(BasePage):
         if chosen:
             self.folder_var.set(chosen)
             self.refresh()
+            self._refresh_history()
 
     def on_show(self):
         self.refresh()
+        self._refresh_history()
 
     def refresh(self):
         self._refresh_lists()
@@ -3364,6 +3812,36 @@ class PlayersPage(BasePage):
             "Whitelist: " + (", ".join(whitelist) if whitelist else "nobody is on the whitelist"))
         self.ops_var.set(
             "Operators: " + (", ".join(operators) if operators else "no operators"))
+
+    def _refresh_history(self):
+        if self._history_refreshing:
+            return
+        self._history_refreshing = True
+        folder = self._server_folder()
+        job = Job(self, QuietLog(), [self.history_refresh_btn],
+                  lambda _emit: be.server_players_today(folder),
+                  on_finish=self._show_played_today, on_error=self._played_today_failed)
+        job.start()
+
+    def _show_played_today(self, report):
+        self._history_refreshing = False
+        self.played_today.delete(*self.played_today.get_children())
+        if not report["available"]:
+            self.history_note_var.set(report["error"] or "The server logs cannot be read.")
+            return
+        players = report["players"]
+        for player in players:
+            self.played_today.insert("", "end", values=(
+                player["name"], player["first_joined"], player["last_left"],
+                player["duration"]))
+        self.history_note_var.set(
+            "Nobody has played on this server today." if not players else
+            "Times are calculated from the server's join and leave log lines.")
+
+    def _played_today_failed(self, exc):
+        self._history_refreshing = False
+        self.played_today.delete(*self.played_today.get_children())
+        self.history_note_var.set(f"The server logs could not be read: {exc}")
 
     def _refresh_online(self):
         if self._refreshing or self._busy:
@@ -3436,6 +3914,17 @@ class PlayersPage(BasePage):
 class MinecraftServerPage(BasePage):
     """Installs and runs the Paper Minecraft server and shows its console."""
 
+    SHORTCUT_COMMANDS = (
+        ("Make it day", "time set day"),
+        ("Make it night", "time set night"),
+        ("Clear the weather", "weather clear"),
+        ("Make it rain", "weather rain"),
+        ("Save the world", "save-all"),
+        ("Turn the whitelist on", "whitelist on"),
+        ("Turn the whitelist off", "whitelist off"),
+        ("Keep players' items after they die", "gamerule keepInventory true"),
+    )
+
     def __init__(self, master, app):
         super().__init__(master, app, "Minecraft server",
                          "Install and run a Paper Minecraft server. Friends on the same "
@@ -3451,6 +3940,7 @@ class MinecraftServerPage(BasePage):
         self._versions = []
         self._versions_loaded = False
         self._service_state = None
+        self._usage_busy = False
 
         row1 = ttk.Frame(self.body)
         row1.grid(row=0, column=0, sticky="ew")
@@ -3491,8 +3981,48 @@ class MinecraftServerPage(BasePage):
                                        command=self.restart, state="disabled")
         self.restart_btn.grid(row=0, column=2, padx=(10, 0))
 
+        usage_card = ttk.Frame(self.body, style="Card.TFrame", padding=(16, 10))
+        usage_card.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        usage_card.columnconfigure(0, weight=1)
+        usage_head = ttk.Frame(usage_card, style="CardInner.TFrame")
+        usage_head.grid(row=0, column=0, sticky="ew")
+        usage_head.columnconfigure(0, weight=1)
+        ttk.Label(usage_head, text="Server use", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.usage_badge = tk.Label(usage_head, text="", font=FONT_TINY, padx=10, pady=4)
+        self.usage_badge.grid(row=0, column=1, sticky="e")
+        self.usage_refresh_btn = ttk.Button(usage_head, text="Refresh",
+                                             command=self.refresh_usage)
+        self.usage_refresh_btn.grid(row=0, column=2, padx=(10, 0))
+        self.usage_var = tk.StringVar(value="")
+        ttk.Label(usage_card, textvariable=self.usage_var, style="Card.TLabel",
+                  wraplength=760, justify="left").grid(row=1, column=0, sticky="w",
+                                                        pady=(6, 0))
+
+        memory_row = ttk.Frame(usage_card, style="CardInner.TFrame")
+        memory_row.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(memory_row, text="Memory the server may use:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.memory_var = tk.StringVar(value=f"{be.server_memory()} GB")
+        self.memory_box = ttk.Combobox(
+            memory_row, textvariable=self.memory_var, width=8, state="readonly",
+            values=[f"{size} GB" for size in be.SERVER_MEMORY_CHOICES])
+        self.memory_box.grid(row=0, column=1, padx=(10, 14))
+        self.memory_box.bind("<<ComboboxSelected>>", lambda _event: self.save_memory())
+        self.memory_note = tk.StringVar(value="")
+        ttk.Label(memory_row, textvariable=self.memory_note, style="CardMuted.TLabel").grid(
+            row=0, column=2, sticky="w")
+        self.memory_warning_var = tk.StringVar(value="")
+        self.memory_warning = tk.Label(
+            usage_card, textvariable=self.memory_warning_var, font=FONT_SMALL,
+            bg=STATUS_COLORS["warn"][0], fg=AMBER, anchor="w", justify="left",
+            padx=12, pady=6, wraplength=740)
+        self.memory_warning.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.memory_warning.grid_remove()
+        self._refresh_memory()
+
         self._address_row = ttk.Frame(self.body)
-        self._address_row.grid(row=4, column=0, sticky="ew", pady=(14, 0))
+        self._address_row.grid(row=5, column=0, sticky="ew", pady=(14, 0))
         self.address_var = tk.StringVar(value="")
         self.address_label = tk.Label(self._address_row, textvariable=self.address_var,
                                       font=FONT_BOLD, bg="#ffffff", fg=TEXT, anchor="w",
@@ -3505,7 +4035,7 @@ class MinecraftServerPage(BasePage):
         self._address_row.grid_remove()
 
         harden_row = ttk.Frame(self.body)
-        harden_row.grid(row=3, column=0, sticky="w", pady=(12, 0))
+        harden_row.grid(row=4, column=0, sticky="w", pady=(12, 0))
         self.harden_btn = ttk.Button(harden_row, text="Harden server", style="Big.TButton",
                                       command=self.harden)
         self.harden_btn.grid(row=0, column=0)
@@ -3513,7 +4043,7 @@ class MinecraftServerPage(BasePage):
                   style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
 
         self._share_row = ttk.Frame(self.body)
-        self._share_row.grid(row=5, column=0, sticky="w", pady=(12, 0))
+        self._share_row.grid(row=6, column=0, sticky="w", pady=(12, 0))
         self.share_btn = ttk.Button(self._share_row, text="Share on the internet",
                                     style="Big.TButton", command=self.share, state="disabled")
         self.share_btn.grid(row=0, column=0)
@@ -3531,17 +4061,17 @@ class MinecraftServerPage(BasePage):
             self.body, textvariable=self.public_var, font=FONT_BOLD,
             bg=STATUS_COLORS["ok"][0], fg=GREEN,
             anchor="w", justify="left", padx=16, pady=12, wraplength=620)
-        self.public_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+        self.public_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
         self.public_note = ttk.Label(
             self.body, style="Muted.TLabel", wraplength=680, justify="left",
             text="Your Minecraft server needs a small free helper on each player's computer "
                  "to use this address; the line for them to run is under the technical details.")
-        self.public_note.grid(row=7, column=0, sticky="w", pady=(4, 0))
+        self.public_note.grid(row=8, column=0, sticky="w", pady=(4, 0))
         self.public_note.grid_remove()
 
         command_row = ttk.Frame(self.body)
-        command_row.grid(row=8, column=0, sticky="ew", pady=(12, 0))
+        command_row.grid(row=9, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(command_row, text="Command:").grid(row=0, column=0)
         self.command_var = tk.StringVar(value="")
         self.command_entry = ttk.Entry(command_row, textvariable=self.command_var,
@@ -3553,8 +4083,23 @@ class MinecraftServerPage(BasePage):
         self.send_btn.grid(row=0, column=2)
         command_row.columnconfigure(1, weight=1)
 
+        shortcuts = ttk.Frame(self.body)
+        shortcuts.grid(row=10, column=0, sticky="ew", pady=(8, 0))
+        self.shortcut_buttons = {}
+        for column in range(4):
+            shortcuts.columnconfigure(column, weight=1, uniform="shortcut")
+        for index, (label, command) in enumerate(self.SHORTCUT_COMMANDS):
+            row, column = divmod(index, 4)
+            button_label = label.replace(" after they die", "\nafter they die")
+            button = ttk.Button(
+                shortcuts, text=button_label, state="disabled",
+                command=lambda name=label: self.send_shortcut(name))
+            button.grid(row=row, column=column, sticky="ew",
+                        padx=(0 if column == 0 else 6, 0), pady=(0, 6))
+            self.shortcut_buttons[label] = button
+
         backup_row = ttk.Frame(self.body)
-        backup_row.grid(row=9, column=0, sticky="w", pady=(12, 0))
+        backup_row.grid(row=11, column=0, sticky="w", pady=(12, 0))
         ttk.Button(backup_row, text="Back up the Minecraft world…",
                    command=lambda: self.app.show_page("backups")).grid(row=0, column=0)
         ttk.Label(backup_row, text="(one file with the world and the website)",
@@ -3562,10 +4107,10 @@ class MinecraftServerPage(BasePage):
 
         self.storage = StoragePanel(self.body, self._server_folder,
                                     "Storage for the Minecraft server")
-        self.storage.grid(row=10, column=0, sticky="ew", pady=(14, 0))
+        self.storage.grid(row=12, column=0, sticky="ew", pady=(14, 0))
 
         service_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
-        service_card.grid(row=11, column=0, sticky="ew", pady=(14, 0))
+        service_card.grid(row=13, column=0, sticky="ew", pady=(14, 0))
         service_card.columnconfigure(0, weight=1)
         ttk.Label(service_card, text="Keep the server running on its own",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -3591,7 +4136,7 @@ class MinecraftServerPage(BasePage):
             row=3, column=0, sticky="w", pady=(10, 0))
 
         settings_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
-        settings_card.grid(row=12, column=0, sticky="ew", pady=(14, 0))
+        settings_card.grid(row=14, column=0, sticky="ew", pady=(14, 0))
         settings_card.columnconfigure(1, weight=1)
         ttk.Label(settings_card, text="Server settings",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -3627,9 +4172,45 @@ class MinecraftServerPage(BasePage):
         self.refresh_service()
         self.folder_var.trace_add("write", self._settings_folder_changed)
         self.after(150, self._drain)
+        self.after(15000, self._usage_tick)
 
     def _server_folder(self):
         return os.path.expanduser(self.folder_var.get().strip() or "~")
+
+    def _refresh_memory(self):
+        """Show the chosen amount, how much this computer has, and warn when it is a lot."""
+        gigabytes = be.server_memory()
+        self.memory_var.set(f"{gigabytes} GB")
+        total = be.total_memory_mb()
+        if total:
+            self.memory_note.set(f"This computer has {be.format_size(total * 1024 * 1024)} "
+                                 "of memory.")
+        else:
+            self.memory_note.set("How much memory this computer has could not be read.")
+        if total and gigabytes * 1024 * 2 > total:
+            self.memory_warning_var.set(
+                f"{gigabytes} GB is more than half of this computer's memory. The computer and "
+                "the server may slow down while it runs; choose a smaller amount if that "
+                "happens.")
+            self.memory_warning.grid()
+        else:
+            self.memory_warning_var.set("")
+            self.memory_warning.grid_remove()
+
+    def save_memory(self):
+        try:
+            gigabytes = be.save_server_memory(str(self.memory_var.get()).split()[0])
+        except ValueError as exc:
+            self.set_status(str(exc), "bad")
+            self._refresh_memory()
+            return
+        self._refresh_memory()
+        if self._server_running():
+            self.set_status(f"Saved. The server may use {gigabytes} GB of memory from the next "
+                            "start, so restart it to apply this.", "info")
+        else:
+            self.set_status(f"Saved. The server may use {gigabytes} GB of memory when it starts.",
+                            "ok")
 
     def _version(self):
         return self.version_var.get().strip()
@@ -3638,6 +4219,8 @@ class MinecraftServerPage(BasePage):
         self.storage.refresh()
         self.refresh_service()
         self.refresh_settings()
+        self.refresh_usage()
+        self._refresh_memory()
         if not self._versions_loaded:
             self._versions_loaded = True
             threading.Thread(target=self._load_versions, daemon=True).start()
@@ -3704,7 +4287,8 @@ class MinecraftServerPage(BasePage):
             return
         folder = self._server_folder()
         try:
-            self.server.start(folder, self._version(), self._lines.put)
+            self.server.start(folder, self._version(), self._lines.put,
+                              memory_gb=be.server_memory())
         except Exception as exc:
             self._set_running(False)
             self.set_status(f"The Minecraft server could not start: {exc}", "bad")
@@ -3782,7 +4366,7 @@ class MinecraftServerPage(BasePage):
 
         def work(emit):
             self.server.stop(emit)
-            self.server.start(folder, version, self._lines.put)
+            self.server.start(folder, version, self._lines.put, memory_gb=be.server_memory())
 
         Job(self, self.log, [], work, on_finish=self._restarted,
             on_error=self._restart_failed).start()
@@ -3822,6 +4406,24 @@ class MinecraftServerPage(BasePage):
             return
         self.command_var.set("")
         self.log.append(f"> {command}")
+
+    def send_shortcut(self, label):
+        """Send a common server command only while the server is ready for commands."""
+        command = dict(self.SHORTCUT_COMMANDS)[label]
+        if self._transitioning:
+            self.set_status("Wait until the server has finished starting or stopping before using a shortcut.",
+                            "warn")
+            return
+        if not self.server.running:
+            self.set_status("Start the Minecraft server first to use a shortcut.", "warn")
+            return
+        try:
+            self.server.say(command)
+        except Exception as exc:
+            self.set_status(f"The command could not be sent: {exc}", "bad")
+            return
+        self.log.append(f"> {command}")
+        self.set_status(f"{label} command sent.", "ok")
 
     def harden(self):
         if self.server.running or self._transitioning:
@@ -3938,7 +4540,8 @@ class MinecraftServerPage(BasePage):
         version = self._version()
         self._transitioning = True
         self._set_running(False)
-        self.run_job(lambda emit: be.install_server_service(folder, version, emit),
+        self.run_job(lambda emit: be.install_server_service(folder, version, emit,
+                                                            memory_gb=be.server_memory()),
                      [],
                      "Setting up the background service… Please wait.",
                      on_finish=self._service_installed,
@@ -4086,6 +4689,8 @@ class MinecraftServerPage(BasePage):
             button.state(["!disabled"] if active else ["disabled"])
         self.send_btn.state(["!disabled"] if own else ["disabled"])
         self.command_entry.state(["!disabled"] if own else ["disabled"])
+        for button in self.shortcut_buttons.values():
+            button.state(["!disabled"] if own else ["disabled"])
         for widget in (self.folder_entry, self.browse_btn, self.version_box):
             widget.state(["disabled"] if running or busy else ["!disabled"])
         self.install_btn.state(["disabled"] if running or busy else ["!disabled"])
@@ -4101,6 +4706,68 @@ class MinecraftServerPage(BasePage):
             self._address_row.grid()
         else:
             self._address_row.grid_remove()
+        if not busy and not self._usage_busy:
+            self.refresh_usage()
+        home = getattr(self.app, "pages", {}).get("home")
+        if home is not None and hasattr(home, "refresh_minecraft"):
+            home.refresh_minecraft()
+
+    def refresh_usage(self):
+        """Read the server process's memory and CPU use now, without freezing the window."""
+        if self._usage_busy:
+            return
+        self._usage_busy = True
+        self.usage_refresh_btn.state(["disabled"])
+        self._set_usage_badge("Checking…", "info")
+
+        def work(_emit):
+            if self.server.running:
+                pid = self.server.pid
+            elif self._service_running():
+                pid = be.server_service_pid()
+            else:
+                return None
+            if pid is None:
+                return RuntimeError("the Minecraft server process could not be found")
+            try:
+                return be.process_metrics(pid)
+            except RuntimeError as exc:
+                return exc
+
+        Job(self, QuietLog(), [self.usage_refresh_btn], work,
+            on_finish=self._show_usage, on_error=self._usage_failed).start()
+
+    def _set_usage_badge(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        self.usage_badge.configure(text=text, bg=bg, fg=fg)
+
+    def _show_usage(self, result):
+        self._usage_busy = False
+        self.usage_refresh_btn.state(["!disabled"])
+        if result is None:
+            self._set_usage_badge("Stopped", "info")
+            self.usage_var.set("The Minecraft server is stopped, so there is no memory or "
+                               "CPU use to show.")
+            return
+        if isinstance(result, Exception):
+            self._set_usage_badge("Not available", "warn")
+            self.usage_var.set(f"Memory and CPU use are not available: {result}.")
+            return
+        self._set_usage_badge("Running", "ok")
+        cpu = ("—" if result["cpu_percent"] is None else f"{result['cpu_percent']:.0f}%")
+        self.usage_var.set(f"Memory: {be.format_size(result['memory'])}, CPU: {cpu}.")
+
+    def _usage_failed(self, exc):
+        self._usage_busy = False
+        self.usage_refresh_btn.state(["!disabled"])
+        self._set_usage_badge("Not available", "warn")
+        self.usage_var.set(f"Memory and CPU use are not available: {exc}.")
+
+    def _usage_tick(self):
+        """Every 15 seconds, while this page is open, read the server's use again."""
+        if self.winfo_ismapped():
+            self.refresh_usage()
+        self.after(15000, self._usage_tick)
 
     def _handle_versions(self, event):
         kind, payload = event
@@ -4628,6 +5295,13 @@ class NavItem(tk.Frame):
 class BackupsPage(BasePage):
     """One button to save the website and the Minecraft world, and to put one back."""
 
+    BACKUPS_NOTE = ("Putting a backup back overwrites your website folder and your Minecraft "
+                    "server folder with the files in it. The Minecraft server is stopped "
+                    "first if it is running.")
+    CONTENTS_NOTE = ("Only what you choose is copied back, into its place in the website or "
+                     "Minecraft folder. Files of the same name there are replaced; other files "
+                     "stay as they are.")
+
     def __init__(self, master, app):
         super().__init__(master, app, "Backups",
                          "Save your website and your Minecraft world in one file, and put one "
@@ -4635,6 +5309,15 @@ class BackupsPage(BasePage):
         self._rows = []
         self._busy = False
         self._stopped_server = False
+        self._browse_item = None
+        self._contents_busy = False
+        self._content_paths = []
+        self._folder_paths = set()
+        self._folder_sizes = {}
+        self._file_sizes = {}
+        self._size_texts = {}
+        self._node_paths = {}
+        self._comparing = False
 
         card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
         card.grid(row=0, column=0, sticky="ew")
@@ -4649,13 +5332,28 @@ class BackupsPage(BasePage):
         self.backup_btn = ttk.Button(back_row, text="Back up now", style="Primary.TButton",
                                      command=self.make_backup)
         self.backup_btn.grid(row=0, column=0)
-        ttk.Label(back_row, text=f"(the {be.BACKUP_KEEP} newest are kept, in ~/Backups)",
+        ttk.Label(back_row, text="(kept in ~/Backups)",
                   style="CardMuted.TLabel").grid(row=0, column=1, padx=(12, 0))
 
-        ttk.Label(self.body, text="Saved backups", font=FONT_BOLD).grid(
-            row=1, column=0, sticky="w", pady=(16, 4))
+        list_heading = ttk.Frame(self.body)
+        list_heading.grid(row=1, column=0, sticky="ew", pady=(16, 4))
+        list_heading.columnconfigure(0, weight=1)
+        self.title_var = tk.StringVar(value="Saved backups")
+        ttk.Label(list_heading, textvariable=self.title_var, font=FONT_BOLD).grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(list_heading, text="Keep", style="Muted.TLabel").grid(
+            row=0, column=1, padx=(12, 5))
+        self.keep_var = tk.StringVar(value=str(be.read_backup_keep()))
+        self.keep_combo = ttk.Combobox(
+            list_heading, textvariable=self.keep_var,
+            values=tuple(str(count) for count in be.BACKUP_KEEP_CHOICES),
+            state="readonly", width=4)
+        self.keep_combo.grid(row=0, column=2)
+        self.keep_combo.bind("<<ComboboxSelected>>", self._backup_keep_changed)
+        ttk.Label(list_heading, text="newest backups", style="Muted.TLabel").grid(
+            row=0, column=3, padx=(5, 0))
         self.backups = ttk.Treeview(self.body, columns=("date", "size", "file"),
-                                    show="headings", height=6, selectmode="browse")
+                                    show="headings", height=6, selectmode="extended")
         for column, heading, width in (("date", "When", 190), ("size", "Size", 110),
                                        ("file", "File", 360)):
             self.backups.heading(column, text=heading)
@@ -4664,41 +5362,94 @@ class BackupsPage(BasePage):
         self.backups.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
         self.body.rowconfigure(2, weight=1)
 
+        self.contents = ttk.Treeview(self.body, show="tree headings", columns=("size",),
+                                     height=6, selectmode="browse")
+        self.contents.heading("#0", text="File")
+        self.contents.column("#0", width=460, anchor="w")
+        self.contents.heading("size", text="Size")
+        self.contents.column("size", width=110, anchor="w")
+        self.contents.grid(row=2, column=0, sticky="nsew")
+        self.contents.grid_remove()
+        self.contents.bind("<<TreeviewSelect>>",
+                            lambda _event: self._update_contents_buttons())
+        self.contents.bind("<<TreeviewOpen>>", self._contents_opened)
+
         self.empty_var = tk.StringVar(value="")
         ttk.Label(self.body, textvariable=self.empty_var, style="Muted.TLabel").grid(
             row=3, column=0, sticky="w", pady=(6, 0))
 
-        row4 = ttk.Frame(self.body)
-        row4.grid(row=4, column=0, sticky="w", pady=(8, 0))
-        self.restore_btn = ttk.Button(row4, text="Put this backup back", style="Big.TButton",
-                                      command=self.restore_selected, state="disabled")
+        self._buttons_row = ttk.Frame(self.body)
+        self._buttons_row.grid(row=4, column=0, sticky="w", pady=(8, 0))
+        self.restore_btn = ttk.Button(self._buttons_row, text="Put this backup back",
+                                       style="Big.TButton",
+                                       command=self.restore_selected, state="disabled")
         self.restore_btn.grid(row=0, column=0)
-        self.refresh_btn = ttk.Button(row4, text="Refresh list", command=self.refresh)
-        self.refresh_btn.grid(row=0, column=1, padx=(8, 0))
-        ttk.Label(self.body,
-                  text="Putting a backup back overwrites your website folder and your Minecraft "
-                       "server folder with the files in it. The Minecraft server is stopped "
-                       "first if it is running.",
-                  style="Muted.TLabel", wraplength=780, justify="left").grid(
-            row=5, column=0, sticky="w", pady=(10, 0))
+        self.browse_btn = ttk.Button(self._buttons_row, text="Browse contents",
+                                      command=self.open_contents, state="disabled")
+        self.browse_btn.grid(row=0, column=1, padx=(8, 0))
+        self.verify_btn = ttk.Button(self._buttons_row, text="Verify selected",
+                                     command=self.verify_selected, state="disabled")
+        self.verify_btn.grid(row=0, column=2, padx=(8, 0))
+        self.refresh_btn = ttk.Button(self._buttons_row, text="Refresh list",
+                                       command=self.refresh)
+        self.refresh_btn.grid(row=0, column=3, padx=(8, 0))
+
+        self._contents_row = ttk.Frame(self.body)
+        self._contents_row.grid(row=4, column=0, sticky="w", pady=(8, 0))
+        self._contents_row.grid_remove()
+        self.put_back_btn = ttk.Button(self._contents_row, text="Restore this file",
+                                        style="Big.TButton",
+                                        command=self.put_selected_back, state="disabled")
+        self.put_back_btn.grid(row=0, column=0)
+        self.close_contents_btn = ttk.Button(self._contents_row, text="Back to the backups",
+                                              command=self.show_backups)
+        self.close_contents_btn.grid(row=0, column=1, padx=(8, 0))
+
+        self._compare_row = ttk.Frame(self.body)
+        self._compare_row.grid(row=5, column=0, sticky="w", pady=(8, 0))
+        self.compare_btn = ttk.Button(self._compare_row, text="Compare two backups",
+                                       command=self.compare_selected, state="disabled")
+        self.compare_btn.grid(row=0, column=0)
+        ttk.Label(self._compare_row, text="(click one, then Ctrl+click the other)",
+                  style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
+
+        self.note_var = tk.StringVar(value=self.BACKUPS_NOTE)
+        ttk.Label(self.body, textvariable=self.note_var, style="Muted.TLabel",
+                  wraplength=780, justify="left").grid(
+            row=6, column=0, sticky="w", pady=(10, 0))
 
         self.set_status("Press “Back up now” to save your website and your Minecraft world.", "info")
         self.refresh()
 
+    def _backup_keep_changed(self, _event=None):
+        """Save the retention choice; prune only after the next successful backup."""
+        try:
+            count = be.save_backup_keep(self.keep_var.get())
+        except (OSError, ValueError) as exc:
+            self.keep_var.set(str(be.read_backup_keep()))
+            self.set_status(f"The backup retention choice could not be saved: {exc}", "bad")
+            return
+        self.keep_var.set(str(count))
+        self.set_status(f"Keep the {count} newest backups after the next backup is saved.", "ok")
+
     def _page(self, key):
-        return self.app.pages.get(key)
+        # Pages are still being constructed when this page first refreshes in App.__init__.
+        return getattr(self.app, "pages", {}).get(key)
 
     def _site_folder(self):
         page = self._page("website")
-        if page is None:
-            return be.default_site_folder()
-        return os.path.expanduser(page.folder_var.get().strip() or "~")
+        if page is not None:
+            return os.path.expanduser(page.folder_var.get().strip() or "~")
+        variable = getattr(self.app, "site_folder", None)
+        return os.path.expanduser(variable.get().strip() or "~") if variable else be.default_site_folder()
 
     def _server_folder(self):
         page = self._page("server")
-        if page is None:
-            return be.default_minecraft_folder()
-        return os.path.expanduser(page.folder_var.get().strip() or "~")
+        if page is not None:
+            return os.path.expanduser(page.folder_var.get().strip() or "~")
+        variable = getattr(self.app, "server_folder", None)
+        return (os.path.expanduser(variable.get().strip() or "~") if variable
+                else be.default_minecraft_folder())
 
     def on_show(self):
         self._show_folders()
@@ -4717,10 +5468,31 @@ class BackupsPage(BasePage):
                              f"Backups are kept in: {be.backup_folder()}")
 
     def _action_buttons(self):
-        return [self.backup_btn, self.refresh_btn]
+        return [self.backup_btn, self.refresh_btn, self.browse_btn, self.verify_btn,
+                self.compare_btn]
 
     def refresh(self):
         self._show_folders()
+        self.show_backups()
+
+    def show_backups(self):
+        """Show the list of saved backups again."""
+        self._browse_item = None
+        self._comparing = False
+        self._content_paths = []
+        self._folder_paths = set()
+        self._folder_sizes = {}
+        self._file_sizes = {}
+        self._size_texts = {}
+        self._node_paths = {}
+        self.contents.delete(*self.contents.get_children())
+        self.contents.grid_remove()
+        self._contents_row.grid_remove()
+        self.backups.grid()
+        self._buttons_row.grid()
+        self._compare_row.grid()
+        self.title_var.set("Saved backups")
+        self.note_var.set(self.BACKUPS_NOTE)
         self.backups.delete(*self.backups.get_children())
         self._rows = be.list_backups()
         for item in self._rows:
@@ -4729,18 +5501,305 @@ class BackupsPage(BasePage):
         self.empty_var.set("" if self._rows else "There are no backups yet.")
         self._update_buttons()
 
+    def _selected_items(self):
+        items = []
+        for iid in self.backups.selection():
+            index = self.backups.index(iid)
+            if index < len(self._rows):
+                items.append(self._rows[index])
+        return items
+
     def _selected(self):
-        selection = self.backups.selection()
-        if not selection:
-            return None
-        index = self.backups.index(selection[0])
-        if index >= len(self._rows):
-            return None
-        return self._rows[index]
+        items = self._selected_items()
+        return items[0] if len(items) == 1 else None
 
     def _update_buttons(self):
-        ready = self._selected() is not None and not self._busy
+        chosen = self._selected_items()
+        ready = len(chosen) == 1 and not self._busy
         self.restore_btn.state(["!disabled"] if ready else ["disabled"])
+        inside = ready and not self._contents_busy
+        self.browse_btn.state(["!disabled"] if inside else ["disabled"])
+        self.verify_btn.state(["!disabled"] if inside else ["disabled"])
+        pair = len(chosen) == 2 and not self._busy and not self._contents_busy
+        self.compare_btn.state(["!disabled"] if pair else ["disabled"])
+
+    def verify_selected(self):
+        """Read the selected backup to the end and report whether it is intact."""
+        item = self._selected()
+        if item is None or self._busy or self._contents_busy:
+            return
+        self._run(lambda emit: be.verify_backup(item["path"], emit),
+                  "Verifying the selected backup… Reading the whole archive.",
+                  self._verify_done, self._verify_failed)
+
+    def _verify_done(self, result):
+        self.show_details(True)
+        if result["intact"]:
+            self.set_status(f"Backup intact: {result['message']}", "ok")
+        else:
+            self.set_status(f"Problem found in the backup: {result['message']}", "bad")
+
+    def _verify_failed(self, exc):
+        self.show_details(True)
+        self.set_status(f"The backup could not be verified: {exc}", "bad")
+
+    def compare_selected(self):
+        """Compare the contents of the two chosen backups without unpacking them."""
+        items = self._selected_items()
+        if len(items) != 2 or self._busy or self._contents_busy:
+            return
+        first, second = items
+        self._run(lambda emit: be.compare_backups(first["path"], second["path"], emit),
+                  "Comparing the two backups… Please wait.",
+                  self._compare_done, self._compare_failed)
+
+    def _compare_done(self, result):
+        if not result:
+            return
+        self._browse_item = None
+        self._comparing = True
+        self._content_paths = []
+        self._folder_paths = set()
+        self._folder_sizes = {}
+        self._file_sizes = {}
+        self._size_texts = {}
+        self._node_paths = {}
+        self.contents.delete(*self.contents.get_children())
+        self.backups.grid_remove()
+        self._buttons_row.grid_remove()
+        self._compare_row.grid_remove()
+        self.contents.grid()
+        self._contents_row.grid()
+        self.put_back_btn.grid_remove()
+        self.contents.heading("#0", text="Path")
+        self.contents.column("#0", width=360)
+        self.contents.heading("size", text="What is different")
+        self.contents.column("size", width=260)
+        newer_name = os.path.basename(result["newer"])
+        older_name = os.path.basename(result["older"])
+        self.title_var.set(f"Comparing the newer {newer_name} with the older {older_name}")
+        self.note_var.set("Only the files in the two backups are compared. Nothing is "
+                          "unpacked or changed.")
+        entries = result["entries"]
+        for entry in entries:
+            if entry["change"] == "only_newer":
+                what = ("Only in the newer backup "
+                        f"({be._backup_size_text(entry['newer_size'])})")
+            elif entry["change"] == "only_older":
+                what = ("Only in the older backup "
+                        f"({be._backup_size_text(entry['older_size'])})")
+            else:
+                what = (f"Different size ({be._backup_size_text(entry['older_size'])} was, "
+                        f"{be._backup_size_text(entry['newer_size'])} is)")
+            self.contents.insert("", "end", text=entry["path"], values=(what,))
+        self._update_contents_buttons()
+        if not entries:
+            self.empty_var.set("The two backups contain the same files.")
+            self.set_status("The two backups contain the same files.", "ok")
+            return
+        self.empty_var.set("")
+        newer_only = sum(1 for entry in entries if entry["change"] == "only_newer")
+        older_only = sum(1 for entry in entries if entry["change"] == "only_older")
+        different = sum(1 for entry in entries if entry["change"] == "different")
+        parts = []
+        if newer_only:
+            parts.append(f"{newer_only} only in the newer backup")
+        if older_only:
+            parts.append(f"{older_only} only in the older backup")
+        if different:
+            parts.append(f"{different} with a different size")
+        self.set_status(f"{len(entries)} difference(s): " + ", ".join(parts) + ".", "warn")
+
+    def _compare_failed(self, exc):
+        self.set_status(f"The two backups could not be compared: {exc}", "bad")
+
+    def open_contents(self):
+        """Open the selected backup and list what is inside it."""
+        item = self._selected()
+        if item is None or self._contents_busy:
+            return
+        path = item["path"]
+        self._contents_busy = True
+        self._update_buttons()
+        self.run_job(lambda emit: be.backup_index(path),
+                     [self.backup_btn, self.restore_btn, self.refresh_btn],
+                     "Opening the backup… Please wait.",
+                     on_finish=lambda items: self._show_contents(item, items),
+                     on_error=self._contents_failed)
+
+    def _contents_failed(self, exc):
+        self._contents_busy = False
+        self._update_buttons()
+        self.set_status(f"The backup could not be opened: {exc}", "bad")
+
+    def _show_contents(self, item, items):
+        self._contents_busy = False
+        self._comparing = False
+        self._browse_item = item
+        self.put_back_btn.grid()
+        self.contents.heading("#0", text="File")
+        self.contents.column("#0", width=460)
+        self.contents.heading("size", text="Size")
+        self.contents.column("size", width=110)
+        self._content_paths = [entry["path"] for entry in items]
+        self._size_texts = {entry["path"]: entry["size_text"] for entry in items}
+        self._file_sizes = {}
+        self._folder_paths = set()
+        self._folder_sizes = {}
+        for entry in items:
+            parts = entry["path"].split("/")
+            if entry["is_dir"]:
+                self._folder_paths.add(entry["path"])
+            else:
+                self._file_sizes[entry["path"]] = entry["size"]
+            for count in range(1, len(parts)):
+                self._folder_paths.add("/".join(parts[:count]))
+        for path in self._folder_paths:
+            self._folder_sizes.setdefault(path, 0)
+        for path, size in self._file_sizes.items():
+            parts = path.split("/")
+            for count in range(1, len(parts)):
+                parent = "/".join(parts[:count])
+                self._folder_sizes[parent] = self._folder_sizes.get(parent, 0) + size
+        self._node_paths = {}
+        self.contents.delete(*self.contents.get_children())
+        self.backups.grid_remove()
+        self._buttons_row.grid_remove()
+        self._compare_row.grid_remove()
+        self.contents.grid()
+        self._contents_row.grid()
+        self.title_var.set(f"Inside the backup from {item['created']}")
+        self.note_var.set(self.CONTENTS_NOTE)
+        self._contents_fill("", "")
+        self.empty_var.set("" if self._content_paths else "This backup has no files in it.")
+        self._update_contents_buttons()
+        if self._content_paths:
+            self.set_status("Choose a file or folder in the backup, then use the button below.",
+                            "info")
+        else:
+            self.set_status("This backup has no files in it.", "info")
+
+    def _contents_children(self, prefix):
+        """The files and folders directly inside one folder of the open backup."""
+        children = set()
+        for path in self._content_paths:
+            if not prefix:
+                head = path.split("/", 1)[0]
+            elif path.startswith(prefix + "/"):
+                head = prefix + "/" + path[len(prefix) + 1:].split("/", 1)[0]
+            else:
+                continue
+            children.add(head)
+        return sorted(children, key=lambda p: (p not in self._folder_paths, p.lower()))
+
+    def _contents_fill(self, parent, prefix):
+        for child in self._contents_children(prefix):
+            is_dir = child in self._folder_paths
+            if is_dir:
+                size_text = be._backup_size_text(self._folder_sizes.get(child, 0))
+            else:
+                size_text = self._size_texts.get(child, "")
+            iid = self.contents.insert(parent, "end", text=child.rsplit("/", 1)[-1],
+                                        values=(size_text,))
+            self._node_paths[iid] = child
+            if is_dir and self._contents_children(child):
+                self.contents.insert(iid, "end", text="…")
+
+    def _contents_opened(self, _event):
+        iid = self.contents.focus()
+        path = self._node_paths.get(iid)
+        if path is None or path not in self._folder_paths:
+            return
+        children = self.contents.get_children(iid)
+        if children and self._node_paths.get(children[0]) is not None:
+            return
+        for child in children:
+            self.contents.delete(child)
+        self._contents_fill(iid, path)
+
+    def _selected_content(self):
+        selection = self.contents.selection()
+        if not selection:
+            return None
+        return self._node_paths.get(selection[0])
+
+    def _update_contents_buttons(self):
+        member = self._selected_content()
+        is_folder = member is not None and member in self._folder_paths
+        self.put_back_btn.configure(
+            text="Put this folder back" if is_folder else "Restore this file")
+        ready = (member is not None and not self._contents_busy and not self._busy)
+        self.put_back_btn.state(["!disabled"] if ready else ["disabled"])
+
+    def put_selected_back(self):
+        """Put only the file or folder chosen inside the backup back into its place."""
+        member = self._selected_content()
+        item = self._browse_item
+        if member is None or item is None or self._contents_busy or self._busy:
+            return
+        is_folder = member in self._folder_paths
+        top = member.split("/", 1)[0]
+        where = "website folder" if top == "website" else "Minecraft folder"
+        title = "Put this folder back?" if is_folder else "Restore this file?"
+        if not messagebox.askyesno(
+                title,
+                f"Create a dated safety backup of the current {where} content affected by "
+                f"{member}, then restore it?\n\n"
+                "The restore will not proceed unless the safety backup is saved successfully. "
+                "Choose No to cancel the restore."):
+            return
+        path = item["path"]
+        self._contents_busy = True
+        self._update_contents_buttons()
+
+        def finish(result):
+            self._contents_busy = False
+            self._sync_server_page()
+            self._update_buttons()
+            self._update_contents_buttons()
+            message = (f"Safety copy saved to {result['safety_backup']}. "
+                       f"Restored {member} to {result['destination']}.")
+            if self._stopped_server:
+                message += " The Minecraft server was stopped for this — start it again " \
+                           "when ready."
+            self._stopped_server = False
+            self.set_status(message, "ok")
+
+        def failed(exc):
+            self._contents_busy = False
+            self._sync_server_page()
+            self._update_buttons()
+            self._update_contents_buttons()
+            message = f"That could not be restored: {exc}"
+            if self._stopped_server:
+                message += " The Minecraft server is stopped; start it again when ready."
+            self._stopped_server = False
+            self.set_status(message, "bad")
+
+        self.run_job(lambda emit: self._put_back(path, member, emit),
+                     [self.put_back_btn, self.close_contents_btn],
+                     "Saving a safety copy, then restoring… Please wait.",
+                     on_finish=finish, on_error=failed)
+
+    def _put_back(self, backup_path, member, emit):
+        """Refuse file restores while Minecraft runs; stop it for folder restores."""
+        page = self._page("server")
+        minecraft = member.split("/", 1)[0] == "minecraft"
+        is_folder = member in self._folder_paths
+        if minecraft and not is_folder:
+            running = page is not None and page.server.running
+            if not running:
+                running = be.server_service_state() == "running"
+            if running:
+                raise RuntimeError("The Minecraft server is running. Stop it before restoring "
+                                   "this file.")
+        self._stopped_server = bool(minecraft and is_folder and page is not None
+                                    and page.server.running)
+        if self._stopped_server:
+            emit("Stopping the Minecraft server first, so its files are not in use…")
+            page.server.stop(emit)
+            emit("The Minecraft server is stopped. Start it again when this is done.")
+        return be.restore_backup_file_with_safety(backup_path, member, emit=emit)
 
     def _run(self, work, busy_text, done, failed):
         if self._busy:
@@ -4800,44 +5859,214 @@ class BackupsPage(BasePage):
             return
         if not messagebox.askyesno(
                 "Put this backup back?",
-                f"Put the backup from {item['created']} back?\n\n"
-                "Your website folder and your Minecraft server folder are overwritten with the "
-                "files in it. Files that are not in the backup are left alone."):
+                f"Create a dated safety backup of the current website and Minecraft content "
+                f"this backup will affect, then restore the backup from {item['created']}?\n\n"
+                "The restore will not proceed unless the safety backup is saved successfully. "
+                "Choose No to cancel the restore."):
             return
         path = item["path"]
         site, server = self._site_folder(), self._server_folder()
         self._run(lambda emit: self._restore(path, site, server, emit),
-                  "Putting the backup back… Please wait.",
-                  self._restore_done,
-                  lambda exc: self.set_status(f"That backup could not be put back: {exc}", "bad"))
+                  "Saving a safety copy, then putting the backup back… Please wait.",
+                  self._restore_done, self._restore_failed)
+
+    def _restore_failed(self, exc):
+        message = f"That backup could not be put back: {exc}"
+        if self._stopped_server:
+            message += " The Minecraft server is stopped; start it again when ready."
+        self._stopped_server = False
+        self.set_status(message, "bad")
 
     def _restore(self, path, site, server, emit):
-        """Stop the Minecraft server if needed, then copy the backup's files back."""
+        """Stop the Minecraft server, save the affected content, then restore the backup."""
         page = self._page("server")
         self._stopped_server = bool(page is not None and page.server.running)
         if self._stopped_server:
             emit("Stopping the Minecraft server first, so its files are not in use…")
             page.server.stop(emit)
             emit("The Minecraft server is stopped. Start it again when the restore is done.")
-        return be.restore_backup(path, site, server, emit)
+        return be.restore_backup_with_safety(path, site, server, emit)
 
-    def _restore_done(self, counts):
+    def _restore_done(self, result):
+        counts = result["restored"]
+        message = f"Safety copy saved to {result['safety_backup']}. "
         if not counts:
-            self.set_status("The backup was put back, but it held no files for these folders.",
-                            "warn")
+            message += "The backup was put back, but it held no files for these folders."
+            self.set_status(message, "warn")
             return
         parts = ", ".join(f"{count} file(s) in the {name} folder"
                           for name, count in counts.items())
-        message = f"Backup put back: {parts}."
+        message += f"Backup put back: {parts}."
         if self._stopped_server:
             message += " The Minecraft server was stopped for this — start it again when ready."
         self._stopped_server = False
         self.set_status(message, "ok")
 
 
+HELP_TOPICS = (
+    {
+        "question": "Why does a password window open?",
+        "answer": ("Some jobs need the computer's administrator rights, for example switching "
+                   "the firewall on. m73mz then shows your desktop's own password window, so "
+                   "the app never runs as administrator itself. Type your usual login password "
+                   "and press Enter; if you press Cancel, that one job stops and nothing is "
+                   "changed."),
+        "page": ("firewall", "Open the Firewall page"),
+    },
+    {
+        "question": "My friend cannot join my server",
+        "answer": ("Press “Start the server” on the Minecraft server page and copy the address "
+                   "shown there to your friend. That address works on computers at home only; for "
+                   "a friend elsewhere press “Share on the internet” and send that address, and "
+                   "your friend runs the cloudflared line under the technical details. If the "
+                   "server was made safer with the whitelist on, only names on the list may "
+                   "join, so add your friend on the Players page. If it still does not work, "
+                   "allow the Minecraft server port with the Hosting firewall preset on the "
+                   "Security checkup page."),
+        "page": ("server", "Open the Minecraft server page"),
+    },
+    {
+        "question": "The server says it is out of memory",
+        "answer": ("The Minecraft server asked for more memory than this computer could give "
+                   "it. On the Minecraft server page choose a smaller “Memory the server may "
+                   "use” (2 GB or 1 GB), then start the server again. Close other big programs "
+                   "first, and restart the computer if it keeps stopping. The lines under “Show "
+                   "technical details” at the bottom of the page show the message the server "
+                   "printed."),
+        "page": ("server", "Open the Minecraft server page"),
+    },
+    {
+        "question": "My website is not reachable from another device",
+        "answer": ("Press “Start showing my website” and check that the other device is at home "
+                   "on the same network as this computer; the page shows the address to type "
+                   "there. If it still does not open, allow the website port in the firewall: "
+                   "use the Hosting firewall preset on the Security checkup page. If Lock down "
+                   "is set to accept connections from the home network only, a device from "
+                   "elsewhere needs “Share on the internet” instead."),
+        "page": ("website", "Open the My website page"),
+    },
+    {
+        "question": "I forgot the website password",
+        "answer": ("On the My website page, under Lock down, type the name you want and a new "
+                   "password, then press “Set password”; the new password is asked for the next "
+                   "time you press “Start showing my website”. If you cannot open the site at all, "
+                   "press “Remove password” to let people in without one. Only a scrambled copy "
+                   "of the password is kept in the app's config, so nobody can read it back."),
+        "page": ("website", "Open the My website page"),
+    },
+    {
+        "question": "A plugin broke the server",
+        "answer": ("On the Plugins page choose the plugin and press “Switch off”, then restart "
+                   "the server on the Minecraft server page, because a plugin switched on or off "
+                   "takes effect only after a restart. If the server still will not run, choose "
+                   "the plugin and press “Remove” and press Yes when asked. Switch plugins off "
+                   "one at a time until the server starts again, then switch the rest back on."),
+        "page": ("minecraft", "Open the Plugins page"),
+    },
+    {
+        "question": "Where are my files and backups?",
+        "answer": ("Your web pages stay in the folder shown at the top of the My website page, "
+                   "usually ~/Sites or ~/Public. The Minecraft server keeps its world and files "
+                   "in the folder shown on the Minecraft server page, usually ~/minecraft. Backups "
+                   "are saved in ~/Backups as one dated file holding both folders, and the app's "
+                   "own settings are kept in ~/.config/m73mz."),
+        "page": ("backups", "Open the Backups page"),
+    },
+)
+
+
+class HelpPage(BasePage):
+    """Plain answers to the questions beginners ask, each folded out by a click."""
+
+    def __init__(self, master, app):
+        super().__init__(master, app, "Help",
+                         "Plain answers to the questions beginners ask. Click a question to open "
+                         "its answer, or type in the search box to find one.")
+        self.rowconfigure(5, weight=0)
+        self.rowconfigure(2, weight=1)
+        self.body.rowconfigure(1, weight=1)
+
+        search_row = ttk.Frame(self.body)
+        search_row.grid(row=0, column=0, sticky="ew")
+        search_row.columnconfigure(1, weight=1)
+        ttk.Label(search_row, text="Search:").grid(row=0, column=0, sticky="w")
+        self.search_var = tk.StringVar(value="")
+        self.search_entry = ttk.Entry(search_row, textvariable=self.search_var)
+        self.search_entry.grid(row=0, column=1, sticky="ew", padx=(10, 0))
+        self.search_var.trace_add("write", lambda *_args: self.filter_entries())
+
+        self.scroll = ScrollArea(self.body)
+        self.scroll.grid(row=1, column=0, sticky="nsew", pady=(14, 0))
+        page = self.scroll.inner
+        page.columnconfigure(0, weight=1)
+
+        self.entries = []
+        for index, topic in enumerate(HELP_TOPICS):
+            card = ttk.Frame(page, style="Card.TFrame", padding=(18, 12))
+            card.grid(row=index, column=0, sticky="ew", pady=(0, 10))
+            card.columnconfigure(0, weight=1)
+            header = tk.Button(card, text=f"▸  {topic['question']}", font=FONT_BOLD,
+                               bg=CARD_BG, fg=TEXT, activebackground="#eef2f8",
+                               activeforeground=TEXT, relief="flat", bd=0, anchor="w",
+                               cursor="hand2", command=lambda i=index: self.toggle(i))
+            header.grid(row=0, column=0, sticky="ew")
+            answer_box = ttk.Frame(card, style="CardInner.TFrame")
+            answer_box.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+            answer_box.columnconfigure(0, weight=1)
+            ttk.Label(answer_box, text=topic["answer"], style="Card.TLabel", wraplength=780,
+                      justify="left").grid(row=0, column=0, sticky="w")
+            ttk.Button(answer_box, text=topic["page"][1],
+                       command=lambda key=topic["page"][0]: self.app.show_page(key)).grid(
+                row=1, column=0, sticky="w", pady=(10, 0))
+            answer_box.grid_remove()
+            self.entries.append({"card": card, "header": header, "answer": answer_box,
+                                 "topic": topic, "open": False})
+
+        self.no_match_var = tk.StringVar(value="")
+        ttk.Label(page, textvariable=self.no_match_var, style="Muted.TLabel", wraplength=780,
+                  justify="left").grid(row=len(HELP_TOPICS), column=0, sticky="w", pady=(8, 0))
+        self.scroll.bind_wheel()
+        self.filter_entries()
+
+    def toggle(self, index):
+        """Fold one question's answer out, or fold it away again."""
+        entry = self.entries[index]
+        entry["open"] = not entry["open"]
+        self._show_answer(entry)
+
+    def _show_answer(self, entry):
+        if entry["open"]:
+            entry["answer"].grid()
+            entry["header"].configure(text=f"▾  {entry['topic']['question']}")
+        else:
+            entry["answer"].grid_remove()
+            entry["header"].configure(text=f"▸  {entry['topic']['question']}")
+
+    def filter_entries(self):
+        """Show only the questions and answers that contain what was typed in the search box."""
+        query = self.search_var.get().strip().lower()
+        shown = 0
+        for entry in self.entries:
+            topic = entry["topic"]
+            text = " ".join((topic["question"], topic["answer"], topic["page"][1])).lower()
+            if query and query not in text:
+                entry["card"].grid_remove()
+                continue
+            shown += 1
+            entry["card"].grid()
+            self._show_answer(entry)
+        if query and not shown:
+            typed = self.search_var.get().strip()
+            self.no_match_var.set(f"No question matches “{typed}”. Try a shorter word, such as "
+                                  "“password”, “server” or “backup”.")
+        else:
+            self.no_match_var.set("")
+
+
 class App(tk.Tk):
     NAV_GROUPS = (
-        (None, [("home", "Home"), ("security", "Security checkup"), ("schedule", "Schedule")]),
+        (None, [("home", "Home"), ("security", "Security checkup"), ("schedule", "Schedule"),
+                ("help", "Help")]),
         ("Protection", [("firewall", "Firewall"), ("antivirus", "Virus scan"),
                         ("quarantine", "Quarantine"), ("antimalware", "Spyware check")]),
         ("Hosting", [("website", "My website"), ("server", "Minecraft server"),
@@ -4920,12 +6149,14 @@ class App(tk.Tk):
             "players": PlayersPage(self.content, self),
             "moderation": ModerationPage(self.content, self),
             "backups": BackupsPage(self.content, self),
+            "help": HelpPage(self.content, self),
         }
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
         self.show_page("home")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(20000, self._schedule_tick)
+        self.after(30000, self._attention_tick)
         if start_pages:
             self.after(700, lambda: self._start_pages(start_pages))
 
@@ -4943,6 +6174,13 @@ class App(tk.Tk):
             self.pages["schedule"].tick()
         finally:
             self.after(60000, self._schedule_tick)
+
+    def _attention_tick(self):
+        """Every minute: send a desktop message about anything new that needs attention."""
+        try:
+            self.pages["home"].check_attention()
+        finally:
+            self.after(60000, self._attention_tick)
 
     def show_page(self, key):
         for k, page in self.pages.items():

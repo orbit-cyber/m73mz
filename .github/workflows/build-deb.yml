@@ -28,13 +28,51 @@ jobs:
                                                       'deb_url': '', 'deb_name': ''}
           app = m73mz.App()
           app.update()
-          for key in ('security', 'schedule', 'firewall', 'antivirus', 'quarantine', 'antimalware', 'website', 'server', 'backups', 'minecraft', 'players', 'moderation', 'home'):
+          for key in ('security', 'schedule', 'help', 'firewall', 'antivirus', 'quarantine', 'antimalware', 'website', 'server', 'backups', 'minecraft', 'players', 'moderation', 'home'):
               app.show_page(key)
               app.update()
+          home = app.pages['home']
+          assert home.minecraft_card_badge.cget('text') in ('Not installed', 'Stopped', 'Running')
+          assert home.minecraft_card_btn.cget('text') in ('Start the server', 'Stop the server')
+          original_folder = app.server_folder.get()
+          sample = tempfile.mkdtemp()
+          open(os.path.join(sample, 'server.jar'), 'w').write('x')
+          app.server_folder.set(sample)
+          app.update()
+          assert home.minecraft_card_badge.cget('text') == 'Stopped', home.minecraft_card_badge.cget('text')
+          assert sample in home.minecraft_card_note.cget('text'), home.minecraft_card_note.cget('text')
+          assert not home.minecraft_card_btn.instate(['disabled'])
+          app.server_folder.set(original_folder)
+          app.update()
+          assert home.minecraft_card_badge.cget('text') in ('Not installed', 'Stopped', 'Running')
           plugins = app.pages['minecraft']
           plugins._changed.add('Example.jar')
           app.pages['server']._plugins_loaded()
           assert not plugins._changed, 'the restart flag should clear when the server starts'
+          assert plugins.check_updates_btn.cget('text') == 'Check for updates'
+          assert plugins.update_btn.cget('text') == 'Update selected plugin'
+          assert plugins.update_btn.instate(['disabled']), 'no update can be picked before a check'
+          server_page = app.pages['server']
+          assert server_page.memory_var.get() == '2 GB', server_page.memory_var.get()
+          assert list(server_page.memory_box.cget('values')) == ['1 GB', '2 GB', '4 GB', '6 GB']
+          assert server_page.memory_box.cget('state') == 'readonly'
+          assert 'memory' in server_page.memory_note.get().lower(), server_page.memory_note.get()
+          server_page.memory_var.set('6 GB')
+          server_page.save_memory()
+          assert backend.server_memory() == 6
+          assert server_page.memory_var.get() == '6 GB'
+          total = backend.total_memory_mb()
+          if total and 6 * 1024 * 2 > total:
+              assert 'more than half' in server_page.memory_warning_var.get(), \\
+                  server_page.memory_warning_var.get()
+          else:
+              assert not server_page.memory_warning_var.get(), server_page.memory_warning_var.get()
+          server_page.memory_var.set('1 GB')
+          server_page.save_memory()
+          assert backend.server_memory() == 1
+          server_page.memory_box.set('2 GB')
+          server_page.save_memory()
+          assert backend.server_memory() == 2
           website = app.pages['website']
           website.set_status('Locked for the test.', 'ok', lock=True)
           assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
@@ -43,6 +81,50 @@ jobs:
           assert security.integrity_var.get(), 'the file integrity card explains itself'
           security._show_results([{'key': 'firewall', 'title': 'Firewall', 'status': 'pass',
                                    'detail': 'On.'}])
+          assert security.ssh_log_refresh_btn.cget('text') == 'Refresh'
+          assert security.ssh_logins.heading('time', 'text') == 'Time'
+          assert security.ssh_logins.heading('username', 'text') == 'Username'
+          assert security.ssh_logins.heading('address', 'text') == 'Source address'
+          assert security.ssh_logins.heading('result', 'text') == 'Result'
+          assert security.ssh_log_status.get(), 'the SSH log panel explains its current state'
+          firewall = app.pages['firewall']
+          assert firewall.source_entry.cget('textvariable') == str(firewall.source)
+          assert firewall.source_add_btn.cget('text') == 'Add address rule'
+          prompts = []
+          captured = {}
+          real_askyesno, real_run_job = m73mz.messagebox.askyesno, firewall.run_job
+          m73mz.messagebox.askyesno = lambda title, text: prompts.append((title, text)) or True
+          firewall.run_job = lambda work, buttons, busy_text, on_finish=None, on_error=None: \\
+              captured.update(work=work, buttons=buttons, busy_text=busy_text,
+                              on_finish=on_finish, on_error=on_error)
+          try:
+              firewall.source.set('not an address')
+              firewall.add_source_rule()
+              assert 'valid' in firewall.status_var.get().lower(), firewall.status_var.get()
+              assert not prompts and not captured, (prompts, captured)
+
+              firewall.source.set(' 192.0.2.77/24 ')
+              firewall.port.set('443')
+              firewall.proto.set('Both')
+              firewall.action.set('Allow')
+              firewall.add_source_rule()
+              assert prompts[0][0] == 'Add this address rule?', prompts
+              assert 'ufw allow from 192.0.2.0/24 to any port 443' in prompts[0][1], prompts
+              assert 'proto' not in prompts[0][1], prompts
+              assert firewall.source_add_btn in captured['buttons'], captured['buttons']
+              assert 'Adding the address rule' in captured['busy_text'], captured
+              refreshed = {'default': 'deny (incoming)', 'rules': [
+                  {'number': 1, 'to': '443', 'port': '443', 'protocol': 'any',
+                   'action': 'Allows in', 'from': '192.0.2.0/24'}]}
+              captured['on_finish'](refreshed)
+              rows = firewall.rules.get_children()
+              assert len(rows) == 2, rows
+              assert firewall.rules.item(rows[1], 'values')[:4] == (
+                  'Allows in', '443', 'any', '192.0.2.0/24')
+              assert 'refreshed' in firewall.status_var.get().lower(), firewall.status_var.get()
+          finally:
+              m73mz.messagebox.askyesno = real_askyesno
+              firewall.run_job = real_run_job
           app.update()
           home = app.pages['home']
           home._updates_checked({'current': '1.0.0', 'latest': '1.2.0', 'date': '2026-12-20T10:11:12Z',
@@ -111,6 +193,21 @@ jobs:
           home.save_autostart()
           assert not os.path.isfile(backend.autostart_desktop_file()), 'the login entry is removed'
           assert home._autostart_boxes[0].instate(['disabled']), 'the server options are greyed out'
+          real_low = backend.storage_is_low
+          backend.storage_is_low = lambda free, total: False
+          assert home.attention_var.get() is False, 'the attention switch starts off'
+          assert 'Turn this on' in home.attention_note.cget('text') or \
+              'notify-send is not installed' in home.attention_note.cget('text'), \
+              home.attention_note.cget('text')
+          home.attention_var.set(True)
+          home.save_attention()
+          assert backend.read_attention()['enabled'] is True, 'the attention switch is saved'
+          assert home.attention_note.cget('text').startswith(
+              ('On.', 'notify-send is not installed')), home.attention_note.cget('text')
+          home.attention_var.set(False)
+          home.save_attention()
+          assert backend.read_attention()['enabled'] is False
+          backend.storage_is_low = real_low
           schedule = app.pages['schedule']
           assert schedule.notify_text_var.get(), 'the notification card says whether messages work'
           assert schedule.test_notify_btn.instate(['!disabled']) == \
@@ -134,14 +231,95 @@ jobs:
           assert app.pages['minecraft'].folder_var is app.server_folder, \
               'every page shares the Minecraft folder'
           assert app.pages['players'].folder_var is app.server_folder
+          assert app.pages['players'].history_refresh_btn.cget('text') == 'Refresh'
+          assert app.pages['players'].played_today.heading('first', 'text') == 'First joined today'
           assert app.pages['moderation'].folder_var is app.server_folder
           assert app.pages['server'].folder_entry.cget('textvariable') == str(app.server_folder), \
               'the Minecraft page shows the same folder as every other page'
           app._save_folders()
           assert backend.saved_folders() == {'website': '/tmp/my-pages',
                                             'minecraft': '/tmp/my-server'}, backend.saved_folders()
-          assert app.pages['backups']._site_folder() == '/tmp/my-pages', \
+          backups = app.pages['backups']
+          assert backups._site_folder() == '/tmp/my-pages', \
               'the backups page uses the same website folder'
+          assert backups.keep_var.get() == '5', backups.keep_var.get()
+          backups.keep_var.set('10')
+          backups._backup_keep_changed()
+          assert backend.read_backup_keep() == 10, backend.read_backup_keep()
+          assert backups.browse_btn.cget('text') == 'Browse contents'
+          assert backups.verify_btn.cget('text') == 'Verify selected'
+          assert backups.compare_btn.cget('text') == 'Compare two backups'
+          assert backups.compare_btn.instate(['disabled']), 'no pair chosen yet'
+          iid = backups.contents.insert('', 'end', text='server.properties')
+          backups._node_paths[iid] = 'minecraft/server.properties'
+          backups.contents.selection_set(iid)
+          backups._update_contents_buttons()
+          assert backups.put_back_btn.cget('text') == 'Restore this file'
+          backups._compare_done({'older': '/tmp/old.tar.gz', 'newer': '/tmp/new.tar.gz',
+                                 'same': False, 'entries': [
+                                     {'path': 'website/new.html', 'change': 'only_newer',
+                                      'older_size': None, 'newer_size': 12},
+                                     {'path': 'website/old.html', 'change': 'only_older',
+                                      'older_size': 12, 'newer_size': None},
+                                     {'path': 'website/index.html', 'change': 'different',
+                                      'older_size': 5, 'newer_size': 8}]})
+          app.update()
+          rows = [backups.contents.item(i) for i in backups.contents.get_children()]
+          assert [row['text'] for row in rows] == ['website/new.html', 'website/old.html',
+                                                   'website/index.html'], rows
+          assert 'Only in the newer backup' in ' '.join(rows[0]['values']), rows
+          assert 'Only in the older backup' in ' '.join(rows[1]['values']), rows
+          assert 'Different size' in ' '.join(rows[2]['values']), rows
+          assert backups.contents.heading('size', 'text') == 'What is different'
+          backups._compare_done({'older': '/tmp/a.tar.gz', 'newer': '/tmp/b.tar.gz',
+                                 'same': True, 'entries': []})
+          app.update()
+          assert backups.empty_var.get() == 'The two backups contain the same files.', \
+              backups.empty_var.get()
+          assert backups.status_var.get() == 'The two backups contain the same files.', \
+              backups.status_var.get()
+          server_page = app.pages['server']
+          running_process = type('RunningProcess', (), {'poll': lambda self: None})()
+          server_page.server._proc = running_process
+          try:
+              backups._put_back('/unused/backup.tar.gz', 'minecraft/server.properties',
+                                lambda _line: None)
+              raise AssertionError('restoring a Minecraft file must refuse while its server runs')
+          except RuntimeError as exc:
+              assert 'server is running' in str(exc), exc
+          assert server_page.server._proc is running_process, 'the running server is not stopped'
+          server_page.server._proc = None
+          app.show_page('help')
+          app.update()
+          help_page = app.pages['help']
+          assert len(help_page.entries) == 7, 'all the beginner questions are listed'
+          help_page.search_var.set('password')
+          app.update()
+          found = [entry for entry in help_page.entries if entry['card'].winfo_manager()]
+          assert found, 'a search finds the questions about a word'
+          assert len(found) < len(help_page.entries), 'a search hides the other questions'
+          for entry in found:
+              topic = entry['topic']
+              words = ' '.join((topic['question'], topic['answer'], topic['page'][1])).lower()
+              assert 'password' in words, topic['question']
+          assert not help_page.no_match_var.get(), 'a word that is found needs no message'
+          help_page.toggle(help_page.entries.index(found[0]))
+          app.update()
+          assert found[0]['open'] and found[0]['answer'].winfo_manager(), 'a click folds it out'
+          help_page.toggle(help_page.entries.index(found[0]))
+          app.update()
+          assert not found[0]['open'] and not found[0]['answer'].winfo_manager(), \
+              'a second click folds it away again'
+          help_page.search_var.set('zzzznotfound')
+          app.update()
+          assert help_page.no_match_var.get().startswith('No question matches'), \
+              help_page.no_match_var.get()
+          help_page.search_var.set('')
+          app.update()
+          assert len([entry for entry in help_page.entries if entry['card'].winfo_manager()]) == 7, \
+              'clearing the search shows every question again'
+          app.show_page('home')
+          app.update()
           print('window ok')
           app._on_close()
           "
@@ -261,10 +439,108 @@ jobs:
           print('plugin manager ok, installed', name)
           "
 
+      - name: Test checking plugins for updates
+        run: |
+          python3 -c "
+          import json, os, tempfile, backend
+          ignore = lambda line: None
+          folder = tempfile.mkdtemp()
+          plugins_dir = os.path.join(folder, 'plugins')
+          os.makedirs(plugins_dir)
+          open(os.path.join(plugins_dir, 'Example-1.0.jar'), 'w').write('old example')
+          open(os.path.join(plugins_dir, 'Off-1.0.jar.disabled'), 'w').write('old off')
+          open(os.path.join(plugins_dir, 'Manual.jar'), 'w').write('manual')
+          index_path = os.path.join(plugins_dir, backend.PLUGIN_INDEX)
+          with open(index_path, 'w') as fh:
+              json.dump({'Example-1.0.jar': 'P1', 'Off-1.0.jar.disabled': 'P2'}, fh)
+
+          # Only plugins installed from Modrinth are checked, against the newest release
+          # that works with the server's Minecraft version.
+          urls = []
+
+          def fake_get(url, emit):
+              urls.append(url)
+              if '/project/P1/' in url:
+                  return [{'version_type': 'release', 'version_number': '1.2.0',
+                           'files': [{'filename': 'Example-1.2.jar',
+                                      'url': 'https://cdn/example-1.2.jar', 'size': 30}]},
+                          {'version_type': 'release', 'version_number': '1.1.0',
+                           'files': [{'filename': 'Example-1.1.jar',
+                                      'url': 'https://cdn/example-1.1.jar', 'size': 20}]}]
+              if '/project/P2/' in url:
+                  return [{'version_type': 'release', 'version_number': '2.0',
+                           'files': [{'filename': 'Off-2.0.jar',
+                                      'url': 'https://cdn/off-2.0.jar', 'size': 15}]}]
+              return [{'version_type': 'release', 'version_number': '3.0',
+                       'files': [{'filename': 'Manual-2.0.jar',
+                                  'url': 'https://cdn/manual-2.0.jar', 'size': 25}]}]
+
+          real_get, real_download = backend._modrinth_get, backend._download
+          backend._modrinth_get = fake_get
+          report = backend.check_plugin_updates(folder, '1.21.1', ignore)
+          assert report['failed'] == [], report
+          assert [u['name'] for u in report['updates']] == ['Example-1.0', 'Off-1.0'], report
+          example, off = report['updates']
+          assert example['latest'] == '1.2.0' and example['enabled'] is True, example
+          assert example['filename'] == 'Example-1.0.jar', example
+          assert off['latest'] == '2.0' and off['enabled'] is False, off
+          assert off['filename'] == 'Off-1.0.jar.disabled', off
+          assert all('game_versions' in url and '1.21.1' in url for url in urls), urls
+
+          # Updating puts the newer jar in place, keeps the old jar as a .old copy, and
+          # leaves the other plugins alone.
+          downloaded = []
+
+          def fake_download(url, destination, emit, progress=None):
+              downloaded.append(url)
+              open(destination, 'w').write('new ' + os.path.basename(destination))
+
+          backend._download = fake_download
+          new = backend.update_plugin(folder, '1.21.1', 'P1', 'Example-1.0.jar', ignore)
+          assert new == 'Example-1.2.jar', new
+          assert downloaded == ['https://cdn/example-1.2.jar'], downloaded
+          assert open(os.path.join(plugins_dir, new)).read() == 'new Example-1.2.jar'
+          assert open(os.path.join(plugins_dir, 'Example-1.0.jar.old')).read() == 'old example'
+          assert not os.path.exists(os.path.join(plugins_dir, 'Example-1.0.jar'))
+          assert open(os.path.join(plugins_dir, 'Manual.jar')).read() == 'manual'
+          files = [i['filename'] for i in backend.list_installed_plugins(folder)]
+          assert files == sorted(['Example-1.2.jar', 'Manual.jar', 'Off-1.0.jar.disabled'],
+                                 key=str.lower), files
+          index = backend._plugin_index(plugins_dir)
+          assert index.get('Example-1.2.jar') == 'P1', index
+          assert 'Example-1.0.jar' not in index, index
+
+          # A plugin that is switched off stays switched off when updated.
+          off_new = backend.update_plugin(folder, '1.21.1', 'P2', 'Off-1.0.jar.disabled', ignore)
+          assert off_new == 'Off-2.0.jar.disabled', off_new
+          assert open(os.path.join(plugins_dir, off_new)).read() == 'new Off-2.0.jar.disabled'
+          assert open(os.path.join(plugins_dir, 'Off-1.0.jar.disabled.old')).read() == 'old off'
+          assert not os.path.exists(os.path.join(plugins_dir, 'Off-1.0.jar.disabled'))
+          assert backend._plugin_index(plugins_dir).get(off_new) == 'P2'
+
+          # After updating, nothing is left to update.
+          report = backend.check_plugin_updates(folder, '1.21.1', ignore)
+          assert report['updates'] == [] and report['failed'] == [], report
+
+          # A plugin that cannot be checked is named, and the others are still checked.
+          def broken_get(url, emit):
+              if '/project/P1/' in url:
+                  raise OSError('no internet')
+              return fake_get(url, emit)
+
+          backend._modrinth_get = broken_get
+          report = backend.check_plugin_updates(folder, '1.21.1', ignore)
+          assert report['failed'] == ['Example-1.2'], report
+          assert report['updates'] == [], report
+          backend._modrinth_get = real_get
+          backend._download = real_download
+          print('plugin updates ok')
+          "
+
       - name: Test the Minecraft player panel
         run: |
           python3 -c "
-          import os, socket, struct, tempfile, threading, backend
+          import datetime, gzip, os, socket, struct, tempfile, threading, backend
 
           def read_packet(conn):
               (length,) = struct.unpack('<i', conn.recv(4))
@@ -319,8 +595,86 @@ jobs:
           with open(os.path.join(folder, 'ops.json'), 'w') as fh:
               fh.write('[{\"uuid\": \"u\", \"name\": \"Alice\", \"level\": 4}]')
           assert backend.server_player_lists(folder) == (['Alice'], ['Alice'])
+
+          logs = os.path.join(folder, 'logs')
+          os.makedirs(logs)
+          today = datetime.date.today()
+          today_text = today.isoformat()
+          prior_text = (today - datetime.timedelta(days=1)).isoformat()
+          now = datetime.datetime.combine(today, datetime.time(12, 0)).timestamp()
+          with open(os.path.join(logs, 'latest.log'), 'w') as fh:
+              fh.write(f'{today_text} 08:00:00,000 INFO]: Alice joined the game\\n')
+              fh.write(f'{today_text} 09:00:00,000 INFO]: Alice left the game\\n')
+              fh.write(f'{today_text} 10:00:00,000 INFO]: Alice joined the game\\n')
+              fh.write(f'{today_text} 11:15:00,000 INFO]: Bob joined the game\\n')
+              fh.write(f'{today_text} 11:45:00,000 INFO]: Bob left the game\\n')
+          with gzip.open(os.path.join(logs, f'{prior_text}-1.log.gz'), 'wt') as fh:
+              fh.write(f'{prior_text} 23:00:00,000 INFO]: Carol joined the game\\n')
+              fh.write(f'{today_text} 01:00:00,000 INFO]: Carol left the game\\n')
+          played = backend.server_players_today(folder, now=now)
+          assert played['available'], played
+          assert played['players'] == [
+              {'name': 'Alice', 'first_joined': '08:00', 'last_left': 'Still playing',
+               'duration': '3h 0m'},
+              {'name': 'Bob', 'first_joined': '11:15', 'last_left': '11:45',
+               'duration': '30m'},
+              {'name': 'Carol', 'first_joined': 'Already online', 'last_left': '01:00',
+               'duration': '1h 0m'}], played['players']
+          missing_logs = backend.server_players_today(os.path.join(folder, 'missing'))
+          assert not missing_logs['available'] and not missing_logs['players'], missing_logs
           print('player panel ok')
           "
+
+      - name: Test the server memory choice
+        run: |
+          python3 - <<'PY'
+          import json, os, tempfile, backend
+
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+
+          # Nothing saved yet, so the server gets the 2 GB it always had.
+          assert backend.server_memory() == 2
+          assert backend.server_java_flags() == ['-Xmx2G', '-Xms1G'], backend.server_java_flags()
+
+          # Every choice offers a sensible pair, with half of it reserved up front.
+          expected = {1: ['-Xmx1G', '-Xms512M'], 2: ['-Xmx2G', '-Xms1G'],
+                      4: ['-Xmx4G', '-Xms2G'], 6: ['-Xmx6G', '-Xms3G']}
+          for size, flags in expected.items():
+              backend.save_server_memory(size)
+              assert backend.server_memory() == size
+              assert backend.server_java_flags() == flags, (size, backend.server_java_flags())
+              assert backend.server_java_flags(size) == flags, size
+
+          data = json.load(open(backend.server_memory_config_path()))
+          assert data == {'memory_gb': 6}, data
+
+          # Only the offered sizes are accepted, and a broken file falls back to 2 GB.
+          for bad in (0, 3, 8, 'lots', None):
+              try:
+                  backend.save_server_memory(bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError as exc:
+                  assert 'GB' in str(exc), exc
+          with open(backend.server_memory_config_path(), 'w') as fh:
+              fh.write('{"memory_gb": 99}')
+          assert backend.server_memory() == 2
+
+          # This computer's memory is read from /proc, and the sizes read plainly.
+          total = backend.total_memory_mb()
+          assert total is None or total > 0, total
+          assert backend.memory_span(1024) == '1G'
+          assert backend.memory_span(3072) == '3G'
+          assert backend.memory_span(512) == '512M'
+
+          # The background service is started with the chosen amount too.
+          java = os.path.join(folder, 'java')
+          backend.save_server_memory(4)
+          service, timer = backend.server_service_units(folder, java, backend.server_memory())
+          assert '-Xmx4G' in service and '-Xms2G' in service, service
+          assert 'ExecStart=' in service and 'Restart=on-failure' in service, service
+          print('server memory ok')
+          PY
 
       - name: Test the Minecraft server lookup
         run: |
@@ -658,6 +1012,53 @@ jobs:
           assert 0 <= score <= 100, score
           print('security checkup ok, score', score)
           "
+
+      - name: Test recent SSH login records
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, time, backend
+
+          now = time.mktime((2026, 2, 3, 13, 0, 0, 0, 0, -1))
+          text = (
+              'Feb  3 12:34:56 host sshd[101]: Accepted password for alice from '
+              '203.0.113.7 port 22 ssh2\n'
+              'Feb  3 12:35:01 host sshd-session[102]: Accepted publickey for bob from '
+              '2001:db8::7 port 22 ssh2: ED25519 SHA256:private-key-fingerprint\n'
+              'Feb  3 12:35:05 host sshd[103]: Failed password for invalid user admin from '
+              '198.51.100.9 port 22 ssh2\n'
+              'Feb  3 12:35:06 host sshd[104]: Failed publickey for alice from '
+              '203.0.113.7 port 22 ssh2: ED25519 SHA256:another-private-fingerprint\n'
+              'Feb  3 12:30:00 host sudo[99]: pam_unix(sudo:session): session opened\n')
+          parsed = backend.parse_ssh_login_attempts(text, now=now)
+          assert len(parsed) == 4, parsed
+          assert parsed[0] == {'time': '2026-02-03 12:35', 'username': 'alice',
+                               'address': '203.0.113.7', 'result': 'Failed'}, parsed[0]
+          assert parsed[1]['username'] == 'admin' and parsed[1]['result'] == 'Failed', parsed[1]
+          assert parsed[2]['username'] == 'bob' and parsed[2]['address'] == '2001:db8::7', parsed[2]
+          assert parsed[2]['result'] == 'Successful', parsed[2]
+          assert parsed[3]['username'] == 'alice' and parsed[3]['result'] == 'Successful', parsed[3]
+          assert 'private-key-fingerprint' not in repr(parsed)
+          assert 'SHA256' not in repr(parsed) and 'password' not in repr(parsed)
+
+          log = os.path.join(tempfile.mkdtemp(), 'auth.log')
+          with open(log, 'w') as fh:
+              fh.write(text)
+          report = backend.recent_ssh_logins(log, now=now)
+          assert report['available'] is True and report['attempts'] == parsed, report
+          assert 'private-key-fingerprint' not in repr(report)
+
+          empty = os.path.join(os.path.dirname(log), 'empty.log')
+          open(empty, 'w').close()
+          report = backend.recent_ssh_logins(empty, now=now)
+          assert report['available'] is True and report['attempts'] == [], report
+          assert 'No recent SSH login attempts' in report['message'], report
+
+          report = backend.recent_ssh_logins(os.path.join(os.path.dirname(log), 'missing.log'),
+                                             now=now)
+          assert report['available'] is False and report['attempts'] == [], report
+          assert 'could not be read' in report['message'], report
+          print('recent SSH login records ok')
+          PY
 
       - name: Test the update check
         run: |
@@ -1068,6 +1469,18 @@ jobs:
           assert manifest['website'] == os.path.abspath(site), manifest
           assert manifest['minecraft'] == os.path.abspath(server), manifest
 
+          verified = backend.verify_backup(path, print)
+          assert verified['intact'], verified
+          archive_size = os.path.getsize(path)
+          archive_mtime = os.stat(path).st_mtime_ns
+          assert os.path.getsize(path) == archive_size and os.stat(path).st_mtime_ns == archive_mtime
+          truncated = os.path.join(work, 'truncated.tar.gz')
+          with open(path, 'rb') as source, open(truncated, 'wb') as target:
+              target.write(source.read()[:-8])
+          failed = backend.verify_backup(truncated, print)
+          assert not failed['intact'], failed
+          os.remove(truncated)
+
           log = backend.read_action_log()
           assert log[0]['action'] == 'backup', log[0]
           assert name in log[0]['detail'], log[0]
@@ -1102,6 +1515,271 @@ jobs:
               assert 'no website folder' in str(exc), exc
           print('backups ok')
           "
+
+      - name: Test backup retention choices
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, time, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          assert backend.read_backup_keep() == 5
+          for count in backend.BACKUP_KEEP_CHOICES:
+              assert backend.save_backup_keep(count) == count
+              assert backend.read_backup_keep() == count
+          try:
+              backend.save_backup_keep(4)
+              raise AssertionError('expected an unsupported retention choice to fail')
+          except ValueError:
+              pass
+
+          os.makedirs(backend.BACKUP_DIR)
+          old = []
+          for index in range(4):
+              path = os.path.join(
+                  backend.BACKUP_DIR,
+                  'm73mz-backup-2000-01-01-00000%d.tar.gz' % index)
+              with open(path, 'w') as fh:
+                  fh.write('old backup')
+              os.utime(path, (1000 + index, 1000 + index))
+              old.append(path)
+
+          # Changing the saved choice does not prune existing backups immediately.
+          backend.save_backup_keep(3)
+          assert len(backend.list_backups()) == 4
+
+          site = os.path.join(work, 'site')
+          os.makedirs(site)
+          try:
+              backend.create_backup(os.path.join(work, 'missing-site'),
+                                    os.path.join(work, 'missing-server'), lambda _line: None)
+              raise AssertionError('expected a failed backup')
+          except RuntimeError:
+              pass
+          assert len(backend.list_backups()) == 4, 'failed backups must not trigger pruning'
+
+          # Pruning happens only after a successful new backup is saved.
+          created = backend.create_backup(site, '', lambda _line: None)
+          kept = backend.list_backups()
+          assert len(kept) == 3, kept
+          assert created in {item['path'] for item in kept}, kept
+          assert all(os.path.exists(path) for path in (created, old[2], old[3]))
+          assert not os.path.exists(old[0]) and not os.path.exists(old[1])
+          print('backup retention choices ok')
+          PY
+
+      - name: Test restoring one file from a backup
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(os.path.join(server, 'world', 'region'))
+          open(os.path.join(site, 'index.html'), 'w').write('home page')
+          open(os.path.join(server, 'server.properties'), 'w').write('motd=hi\n')
+          open(os.path.join(server, 'world', 'level.dat'), 'w').write('world')
+          open(os.path.join(server, 'world', 'region', 'r.0.0.mca'), 'w').write('chunk')
+          path = backend.create_backup(site, server, print)
+
+          listing = {(item['path'], item['is_dir']) for item in backend.backup_index(path)}
+          for wanted in (('website', True), ('website/index.html', False),
+                         ('minecraft', True), ('minecraft/world', True),
+                         ('minecraft/world/level.dat', False),
+                         ('minecraft/world/region', True)):
+              assert wanted in listing, (wanted, sorted(listing))
+          assert all(item['path'] != 'backup.json' for item in backend.backup_index(path)), \
+              'backup.json is not listed as a file to put back'
+          assert all(item['size'] > 0 for item in backend.backup_index(path)
+                     if not item['is_dir']), backend.backup_index(path)
+
+          # Putting one file back touches only that file.
+          open(os.path.join(site, 'index.html'), 'w').write('broken page')
+          open(os.path.join(site, 'other.txt'), 'w').write('keep me')
+          went = backend.restore_backup_file(path, 'website/index.html', emit=print)
+          assert went == os.path.join(site, 'index.html'), went
+          assert open(os.path.join(site, 'index.html')).read() == 'home page'
+          assert open(os.path.join(site, 'other.txt')).read() == 'keep me'
+          log = backend.read_action_log()
+          assert log[0]['action'] == 'restore' and 'website/index.html' in log[0]['detail'], log[0]
+
+          # Putting a whole folder back replaces files of the same name in it and leaves
+          # everything else in the website and Minecraft folders alone.
+          os.remove(os.path.join(server, 'world', 'level.dat'))
+          open(os.path.join(server, 'world', 'extra.txt'), 'w').write('also keep me')
+          open(os.path.join(server, 'world', 'level.dat'), 'w').write('changed')
+          went = backend.restore_backup_file(path, 'minecraft/world', emit=print)
+          assert went == os.path.join(server, 'world'), went
+          assert open(os.path.join(server, 'world', 'level.dat')).read() == 'world'
+          assert open(os.path.join(server, 'world', 'region', 'r.0.0.mca')).read() == 'chunk'
+          assert open(os.path.join(server, 'world', 'extra.txt')).read() == 'also keep me'
+          assert open(os.path.join(server, 'server.properties')).read() == 'motd=hi\n'
+          assert backend.read_action_log()[0]['action'] == 'restore'
+
+          # A name that is not a file or folder in the backup is said plainly.
+          for bad in ('../evil', 'website/../evil', '', 'notes.txt'):
+              try:
+                  backend.restore_backup_file(path, bad, emit=print)
+                  raise AssertionError('expected ValueError for ' + repr(bad))
+              except ValueError:
+                  pass
+          try:
+              backend.restore_backup_file(path, 'website/missing.html', emit=print)
+              raise AssertionError('expected RuntimeError for a missing file')
+          except RuntimeError as exc:
+              assert 'not in this backup' in str(exc), exc
+          print('backup file restore ok')
+          "
+
+      - name: Test comparing two backups
+        run: |
+          python3 - <<'PY'
+          import io, os, tarfile, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          os.makedirs(backend.BACKUP_DIR)
+          older_path = os.path.join(backend.BACKUP_DIR, 'm73mz-backup-2026-01-01-100000.tar.gz')
+          newer_path = os.path.join(backend.BACKUP_DIR, 'm73mz-backup-2026-01-02-100000.tar.gz')
+
+          def make(path, files, when):
+              with tarfile.open(path, 'w:gz') as tar:
+                  for name, data in files.items():
+                      info = tarfile.TarInfo(name)
+                      info.size = len(data)
+                      tar.addfile(info, io.BytesIO(data))
+              os.utime(path, (when, when))
+
+          make(older_path, {'website/index.html': b'old home',
+                            'website/old.html': b'gone',
+                            'minecraft/server.properties': b'motd=hi\n',
+                            'backup.json': b'{}'}, 1000)
+          make(newer_path, {'website/index.html': b'a newer home page',
+                            'website/new.html': b'new',
+                            'minecraft/server.properties': b'motd=hi\n',
+                            'backup.json': b'{}'}, 2000)
+
+          result = backend.compare_backups(older_path, newer_path)
+          assert result['older'] == older_path and result['newer'] == newer_path, result
+          assert result['same'] is False, result
+          entries = {entry['path']: entry for entry in result['entries']}
+          assert sorted(entries) == ['website/index.html', 'website/new.html',
+                                     'website/old.html'], sorted(entries)
+          assert entries['website/new.html'] == {
+              'path': 'website/new.html', 'change': 'only_newer',
+              'older_size': None, 'newer_size': 3}, entries['website/new.html']
+          assert entries['website/old.html'] == {
+              'path': 'website/old.html', 'change': 'only_older',
+              'older_size': 4, 'newer_size': None}, entries['website/old.html']
+          assert entries['website/index.html']['change'] == 'different', entries
+          assert entries['website/index.html']['older_size'] == 8, entries
+          assert entries['website/index.html']['newer_size'] == 18, entries
+
+          # The order the two are given in does not matter; the newer file is newer.
+          swapped = backend.compare_backups(newer_path, older_path)
+          assert swapped['older'] == older_path and swapped['newer'] == newer_path, swapped
+          assert swapped['entries'] == result['entries'], swapped
+
+          # Two backups with the same files compare as the same.
+          twin = os.path.join(backend.BACKUP_DIR, 'm73mz-backup-2026-01-03-100000.tar.gz')
+          make(twin, {'website/index.html': b'a newer home page',
+                      'website/new.html': b'new',
+                      'minecraft/server.properties': b'motd=hi\n',
+                      'backup.json': b'{}'}, 3000)
+          same = backend.compare_backups(newer_path, twin)
+          assert same['older'] == newer_path and same['newer'] == twin, same
+          assert same['same'] is True and same['entries'] == [], same
+
+          # An archive that cannot be read is said plainly.
+          broken = os.path.join(backend.BACKUP_DIR, 'm73mz-backup-2026-01-04-100000.tar.gz')
+          open(broken, 'w').write('not a backup')
+          try:
+              backend.compare_backups(broken, newer_path)
+              raise AssertionError('expected RuntimeError for an unreadable backup')
+          except RuntimeError as exc:
+              assert 'cannot be read' in str(exc), exc
+          print('backup compare ok')
+          PY
+
+      - name: Test safety backups before restoring
+        run: |
+          python3 - <<'PY'
+          import os, tarfile, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(os.path.join(server, 'world'))
+          open(os.path.join(site, 'index.html'), 'w').write('original page')
+          open(os.path.join(site, 'other.txt'), 'w').write('other page')
+          open(os.path.join(server, 'world', 'level.dat'), 'w').write('original world')
+          backup = backend.create_backup(site, server, lambda _line: None)
+
+          # A whole restore keeps a dated snapshot of the current affected folders.
+          open(os.path.join(site, 'index.html'), 'w').write('current page')
+          open(os.path.join(server, 'world', 'level.dat'), 'w').write('current world')
+          result = backend.restore_backup_with_safety(backup, site, server,
+                                                       lambda _line: None)
+          safety = result['safety_backup']
+          assert os.path.isfile(safety) and '-safety' in os.path.basename(safety), safety
+          assert open(os.path.join(site, 'index.html')).read() == 'original page'
+          assert open(os.path.join(server, 'world', 'level.dat')).read() == 'original world'
+          with tarfile.open(safety) as tar:
+              assert tar.extractfile('website/index.html').read() == b'current page'
+              assert tar.extractfile('minecraft/world/level.dat').read() == b'current world'
+          log = backend.read_action_log()
+          assert log[0]['action'] == 'restore', log[0]
+          assert log[1]['action'] == 'backup' and os.path.basename(safety) in log[1]['detail'], log[1]
+
+          # A selected file safety archive contains the affected file, not unrelated files.
+          open(os.path.join(site, 'index.html'), 'w').write('before file restore')
+          file_result = backend.restore_backup_file_with_safety(
+              backup, 'website/index.html', emit=lambda _line: None)
+          with tarfile.open(file_result['safety_backup']) as tar:
+              names = set(tar.getnames())
+              assert 'website/index.html' in names and 'website/other.txt' not in names, names
+              assert tar.extractfile('website/index.html').read() == b'before file restore'
+          assert open(os.path.join(site, 'index.html')).read() == 'original page'
+
+          # A selected folder snapshot includes its current contents before the restore.
+          open(os.path.join(server, 'world', 'level.dat'), 'w').write('before folder restore')
+          open(os.path.join(server, 'world', 'extra.txt'), 'w').write('keep this')
+          folder_result = backend.restore_backup_file_with_safety(
+              backup, 'minecraft/world', emit=lambda _line: None)
+          with tarfile.open(folder_result['safety_backup']) as tar:
+              names = set(tar.getnames())
+              assert 'minecraft/world/level.dat' in names
+              assert 'minecraft/world/extra.txt' in names
+              assert 'minecraft/server.properties' not in names
+              assert tar.extractfile('minecraft/world/level.dat').read() == b'before folder restore'
+          assert open(os.path.join(server, 'world', 'level.dat')).read() == 'original world'
+          assert open(os.path.join(server, 'world', 'extra.txt')).read() == 'keep this'
+
+          # If a safety copy cannot be saved, the selected restore is not attempted.
+          open(os.path.join(site, 'index.html'), 'w').write('must stay')
+          blocked_backups = os.path.join(work, 'not-a-folder')
+          open(blocked_backups, 'w').write('not a directory')
+          backend.BACKUP_DIR = blocked_backups
+          try:
+              backend.restore_backup_file_with_safety(
+                  backup, 'website/index.html', emit=lambda _line: None)
+              raise AssertionError('restore should stop when its safety copy cannot be saved')
+          except RuntimeError as exc:
+              assert 'restore was not performed' in str(exc), exc
+          assert open(os.path.join(site, 'index.html')).read() == 'must stay'
+          log = backend.read_action_log()
+          assert log[0]['action'] == 'restore' and 'not performed' in log[0]['detail'], log[0]
+          assert log[1]['action'] == 'backup' and 'failed' in log[1]['detail'], log[1]
+          print('restore safety backups ok')
+          PY
 
       - name: Test the storage panel
         run: |
@@ -1909,6 +2587,394 @@ jobs:
           assert off == {'default': '', 'rules': []}, off
           print('firewall rule list ok')
           "
+
+      - name: Test the backup reminder
+        run: |
+          python3 -c "
+          import os, tempfile, time, backend
+
+          work = tempfile.mkdtemp()
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          now = time.time()
+
+          reminder = backend.backup_reminder(now)
+          assert reminder['needed'] is True, reminder
+          assert reminder['days'] is None and reminder['created'] == '', reminder
+          assert 'No backup has been made yet' in reminder['text'], reminder
+
+          os.makedirs(backend.BACKUP_DIR)
+          path = os.path.join(backend.BACKUP_DIR, 'm73mz-backup-2026-12-10-030000.tar.gz')
+          open(path, 'w').write('x')
+          old = now - 8 * 24 * 3600
+          os.utime(path, (old, old))
+          reminder = backend.backup_reminder(now)
+          assert reminder['needed'] is True, reminder
+          assert reminder['days'] == 8, reminder
+          assert '8 days ago' in reminder['text'], reminder
+          assert reminder['created'], reminder
+
+          fresh = now - 2 * 24 * 3600
+          os.utime(path, (fresh, fresh))
+          reminder = backend.backup_reminder(now)
+          assert reminder['needed'] is False, reminder
+          assert 'The last backup was made on' in reminder['text'], reminder
+
+          # Seven days exactly is still fine; a little more is not.
+          exactly = now - 7 * 24 * 3600
+          os.utime(path, (exactly, exactly))
+          assert backend.backup_reminder(now)['needed'] is False
+          over = exactly - 10
+          os.utime(path, (over, over))
+          assert backend.backup_reminder(now)['needed'] is True
+
+          # A newer backup turns the card back to normal.
+          newer = os.path.join(backend.BACKUP_DIR, 'm73mz-backup-2026-12-19-030000.tar.gz')
+          open(newer, 'w').write('y')
+          recent = now - 3600
+          os.utime(newer, (recent, recent))
+          assert backend.backup_reminder(now)['needed'] is False
+          print('backup reminder ok')
+          "
+
+      - name: Test the attention notifications
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(server)
+          backend.saved_folders = lambda: {'website': site, 'minecraft': server}
+
+          real_which, real_run = backend.shutil.which, backend.run
+          real_low, real_log = backend.storage_is_low, backend.FAIL2BAN_LOG
+
+          def found(*names):
+              return lambda name: '/usr/bin/' + name if name in names else None
+
+          calls = []
+          class Done:
+              def __init__(self, argv):
+                  self.args = argv
+                  self.returncode = 0
+                  self.stdout = ''
+                  self.stderr = ''
+
+          backend.run = lambda argv, elevated=False, timeout=300: (
+              calls.append(list(argv)) or Done(argv))
+          backend.shutil.which = found('notify-send')
+
+          # The switch starts off and is kept in the app's config folder.
+          assert backend.read_attention()['enabled'] is False
+          assert 'Off.' in backend.describe_attention()
+          backend.set_attention_enabled(True)
+          assert backend.read_attention()['enabled'] is True
+          assert 'On.' in backend.describe_attention()
+
+          # Without notify-send the card says so and names the package to install.
+          backend.shutil.which = found()
+          note = backend.describe_attention()
+          assert 'notify-send is not installed' in note and 'libnotify-bin' in note, note
+          backend.shutil.which = found('notify-send')
+
+          # Nothing to tell yet: no job needs a look, no disk is low, no new ban.
+          backend.storage_is_low = lambda free, total: False
+          log_path = os.path.join(work, 'fail2ban.log')
+          with open(log_path, 'w') as fh:
+              fh.write('2026-12-20 10:00:00,000 fail2ban.actions [1]: NOTICE  [sshd] '
+                       'Ban 198.51.100.1\n')
+          backend.FAIL2BAN_LOG = log_path
+          assert backend.check_attention() == []
+          assert backend.read_attention()['ban_log_offset'] == os.path.getsize(log_path)
+
+          # A scheduled job that needs a look is announced once, in plain words.
+          schedule = backend.read_schedule()
+          schedule['last'] = {'checkup': {'when': '20 Dec 2026 03:00', 'ok': False,
+                                          'detail': 'Score 65 / 100. Needs a look: Firewall.'}}
+          backend.write_schedule(schedule)
+          calls.clear()
+          announced = backend.check_attention()
+          assert len(announced) == 1 and announced[0]['key'].startswith('schedule|'), announced
+          assert len(calls) == 1 and calls[0][0] == 'notify-send', calls
+          assert 'needs a look' in ' '.join(calls[0]).lower(), calls
+          assert 'security checkup' in ' '.join(calls[0]).lower(), calls
+          calls.clear()
+          assert backend.check_attention() == []
+          assert calls == [], calls
+
+          # Going well and failing again later is a new event.
+          schedule['last']['checkup'] = {'when': '21 Dec 2026 03:00', 'ok': True,
+                                         'detail': 'Everything passed.'}
+          backend.write_schedule(schedule)
+          assert backend.check_attention() == []
+          schedule['last']['checkup'] = {'when': '27 Dec 2026 03:00', 'ok': False,
+                                         'detail': 'Score 70 / 100.'}
+          backend.write_schedule(schedule)
+          announced = backend.check_attention()
+          assert [item['key'] for item in announced] == [
+              'schedule|checkup|27 Dec 2026 03:00'], announced
+          schedule['last']['checkup']['ok'] = True
+          backend.write_schedule(schedule)
+          assert backend.check_attention() == []
+
+          # A disk under the warning line is announced once, until there is room again.
+          backend.storage_is_low = lambda free, total: True
+          calls.clear()
+          announced = backend.check_attention()
+          keys = [item['key'] for item in announced]
+          assert keys and all(key.startswith('storage|') for key in keys), announced
+          assert any('nearly full' in ' '.join(call).lower() for call in calls), calls
+          assert backend.check_attention() == []
+          backend.storage_is_low = lambda free, total: False
+          assert backend.check_attention() == []
+          remembered = backend.read_attention()['announced']
+          assert not any(key.startswith('storage|') for key in remembered), remembered
+          backend.storage_is_low = lambda free, total: True
+          announced = backend.check_attention()
+          assert any(item['key'].startswith('storage|') for item in announced), announced
+          backend.storage_is_low = lambda free, total: False
+          assert backend.check_attention() == []
+
+          # A new address blocked by intrusion blocking is announced once.
+          calls.clear()
+          with open(log_path, 'a') as fh:
+              fh.write('2026-12-20 10:05:00,000 fail2ban.actions [1]: NOTICE  [sshd] '
+                       'Ban 203.0.113.9\n')
+          announced = backend.check_attention()
+          assert [item['key'] for item in announced] == ['ban|sshd|203.0.113.9'], announced
+          assert calls and calls[0][0] == 'notify-send', calls
+          assert '203.0.113.9' in ' '.join(calls[0]), calls
+          calls.clear()
+          assert backend.check_attention() == []
+          assert calls == [], calls
+
+          # Blocked again after being let in is a new ban.
+          with open(log_path, 'a') as fh:
+              fh.write('2026-12-20 10:10:00,000 fail2ban.actions [1]: NOTICE  [sshd] '
+                       'Unban 203.0.113.9\n')
+              fh.write('2026-12-20 10:15:00,000 fail2ban.actions [1]: NOTICE  [sshd] '
+                       'Ban 203.0.113.9\n')
+          announced = backend.check_attention()
+          assert [item['key'] for item in announced] == ['ban|sshd|203.0.113.9'], announced
+
+          # With the switch off nothing is sent.
+          backend.set_attention_enabled(False)
+          calls.clear()
+          with open(log_path, 'a') as fh:
+              fh.write('2026-12-20 10:20:00,000 fail2ban.actions [1]: NOTICE  '
+                       '[m73mz-website] Ban 198.51.100.7\n')
+          assert backend.check_attention() == []
+          assert calls == [], calls
+
+          backend.storage_is_low = real_low
+          backend.FAIL2BAN_LOG = real_log
+          backend.shutil.which = real_which
+          backend.run = real_run
+          print('attention notifications ok')
+          PY
+
+      - name: Test the Minecraft server resource use
+        run: |
+          python3 -c "
+          import os, backend
+          pid = os.getpid()
+          metrics = backend.process_metrics(pid)
+          assert metrics['pid'] == pid, metrics
+          assert metrics['memory'] > 0, metrics
+          assert metrics['cpu_percent'] is None or metrics['cpu_percent'] >= 0, metrics
+          sample = '1 (java) S 1 2 3 4 5 6 7 8 9 10 11 12 13'
+          assert backend.cpu_ticks(sample) == 23, backend.cpu_ticks(sample)
+          for bad in ('', 'no parentheses', '1 (java) S 1'):
+              assert backend.cpu_ticks(bad) is None, bad
+          assert backend.MinecraftServer().pid is None, 'a stopped server has no process id'
+          try:
+              backend.process_metrics(987654321)
+              raise AssertionError('expected RuntimeError')
+          except RuntimeError as exc:
+              assert 'not available' in str(exc), exc
+          try:
+              backend.process_metrics(None)
+              raise AssertionError('expected RuntimeError')
+          except RuntimeError as exc:
+              assert 'process id' in str(exc), exc
+          print('server use ok')
+          "
+
+      - name: Test the server use card
+        run: |
+          xvfb-run -a python3 -c "
+          import time, m73mz
+          app = m73mz.App()
+          page = app.pages['server']
+          app.show_page('server')
+          deadline = time.time() + 3
+          while page._usage_busy and time.time() < deadline:
+              app.update()
+              time.sleep(0.05)
+          assert not page._usage_busy, 'the card finishes its check'
+          assert page.usage_badge.cget('text') == 'Stopped', page.usage_badge.cget('text')
+          assert 'stopped' in page.usage_var.get(), page.usage_var.get()
+          page._show_usage({'pid': 1, 'memory': 512 * 1024 ** 2, 'cpu_percent': 3.0})
+          assert page.usage_badge.cget('text') == 'Running', page.usage_badge.cget('text')
+          assert 'Memory: 512.0 MB' in page.usage_var.get(), page.usage_var.get()
+          assert 'CPU: 3%' in page.usage_var.get(), page.usage_var.get()
+          page._show_usage(RuntimeError('no numbers here'))
+          assert page.usage_badge.cget('text') == 'Not available', \
+              page.usage_badge.cget('text')
+          assert 'not available' in page.usage_var.get(), page.usage_var.get()
+          print('server use card ok')
+          app._on_close()
+          "
+
+      - name: Test the Minecraft server command shortcuts
+        run: |
+          xvfb-run -a python3 - <<'PY'
+          import os, tempfile, m73mz, backend
+
+          backend.CONFIG_DIR = os.path.join(tempfile.mkdtemp(), 'config')
+          backend.AUTOSTART_DIR = os.path.join(tempfile.mkdtemp(), 'autostart')
+          backend.latest_release = lambda emit=None: {'version': '1.0.0', 'date': '', 'page': '',
+                                                      'deb_url': '', 'deb_name': ''}
+          app = m73mz.App()
+          page = app.pages['server']
+          page.refresh_usage = lambda: None
+          expected = (
+              ('Make it day', 'time set day'),
+              ('Make it night', 'time set night'),
+              ('Clear the weather', 'weather clear'),
+              ('Make it rain', 'weather rain'),
+              ('Save the world', 'save-all'),
+              ('Turn the whitelist on', 'whitelist on'),
+              ('Turn the whitelist off', 'whitelist off'),
+              ("Keep players' items after they die", 'gamerule keepInventory true'),
+          )
+          assert page.SHORTCUT_COMMANDS == expected, page.SHORTCUT_COMMANDS
+          assert tuple(page.shortcut_buttons) == tuple(label for label, _command in expected)
+          for label, _command in expected:
+              button = page.shortcut_buttons[label]
+              shown = button.cget('text').replace('\nafter they die', ' after they die')
+              assert shown == label, (label, shown)
+              assert button.instate(['disabled']), label
+
+          sent = []
+          page.server.say = sent.append
+          page._service_state = 'stopped'
+          page._set_running(False)
+          page.send_shortcut('Make it day')
+          assert not sent and 'start the Minecraft server first' in page.status_var.get(), \
+              page.status_var.get()
+
+          class RunningProcess:
+              def poll(self):
+                  return None
+
+          page.server._proc = RunningProcess()
+          page._transitioning = True
+          page._set_running(True)
+          assert all(button.instate(['disabled']) for button in page.shortcut_buttons.values())
+          page.send_shortcut('Make it day')
+          assert not sent and 'finished starting or stopping' in page.status_var.get(), \
+              page.status_var.get()
+
+          page._transitioning = False
+          page._set_running(True)
+          assert all(button.instate(['!disabled']) for button in page.shortcut_buttons.values())
+          assert page.send_btn.instate(['!disabled']) and page.command_entry.instate(['!disabled'])
+          page.log.clear()
+          for label, _command in expected:
+              page.shortcut_buttons[label].invoke()
+          assert sent == [command for _label, command in expected], sent
+          lines = page.log.text.get('1.0', 'end').splitlines()
+          assert lines == ['> ' + command for _label, command in expected], lines
+          assert page.status_var.get() == 'Keep players\' items after they die command sent.', \
+              page.status_var.get()
+          assert page.status_label.cget('bg') == m73mz.STATUS_COLORS['ok'][0]
+
+          # The existing free-text command box still sends, clears and logs exactly as before.
+          page.command_var.set('say hello')
+          page.send_command()
+          assert sent[-1] == 'say hello', sent
+          assert page.command_var.get() == ''
+          assert page.log.text.get('1.0', 'end').splitlines()[-1] == '> say hello'
+
+          page.server._proc = None
+          page._set_running(False)
+          assert all(button.instate(['disabled']) for button in page.shortcut_buttons.values())
+          assert page.send_btn.instate(['disabled']) and page.command_entry.instate(['disabled'])
+          print('Minecraft server command shortcuts ok')
+          app._on_close()
+          PY
+
+      - name: Test source-specific firewall rules
+        run: |
+          python3 - <<'PY'
+          import backend
+
+          preview = backend.firewall_source_rule('allow', ' 443 ', 'any', ' 192.0.2.77/24 ')
+          assert preview['source'] == '192.0.2.0/24', preview
+          assert preview['port'] == '443', preview
+          assert preview['args'] == ['allow', 'from', '192.0.2.0/24', 'to', 'any',
+                                     'port', '443'], preview['args']
+          assert preview['command'] == (
+              'ufw allow from 192.0.2.0/24 to any port 443'), preview['command']
+
+          ipv6 = backend.firewall_source_rule('deny', '22', 'tcp', '2001:db8::7/64')
+          assert ipv6['source'] == '2001:db8::/64', ipv6
+          assert ipv6['args'][-2:] == ['proto', 'tcp'], ipv6['args']
+          assert ipv6['command'] == (
+              'ufw deny from 2001:db8::/64 to any port 22 proto tcp'), ipv6['command']
+
+          for address in ('', 'not-an-address', '192.0.2.1/99', 'fe80::1%eth0'):
+              try:
+                  backend.firewall_source_rule('allow', '22', 'tcp', address)
+                  raise AssertionError('expected invalid source to fail: %r' % address)
+              except ValueError:
+                  pass
+          for port in ('0', '65536', '22:0'):
+              try:
+                  backend.firewall_source_rule('allow', port, 'tcp', '192.0.2.1')
+                  raise AssertionError('expected invalid port to fail: %r' % port)
+              except ValueError:
+                  pass
+
+          class Result:
+              returncode = 0
+              stderr = ''
+              stdout = ('Default: deny (incoming), allow (outgoing), disabled (routed)\n'
+                        '@@numbered@@\n'
+                        '[ 1] 443  ALLOW IN  192.0.2.0/24\n')
+
+          real_which, real_run = backend.shutil.which, backend.run
+          calls, emitted = [], []
+          backend.shutil.which = lambda name: '/usr/sbin/ufw' if name == 'ufw' else real_which(name)
+          backend.run = lambda argv, elevated=False, timeout=300: (
+              calls.append((list(argv), elevated)) or Result())
+          try:
+              status = backend.firewall_add_source_rule(
+                  'allow', '443', 'any', '192.0.2.77/24', emitted.append)
+              argv, elevated = calls[-1]
+              assert elevated is True
+              assert argv[0:2] == ['/bin/sh', '-c'], argv
+              assert '"$1" "$2" from "$3" to any port "$4"' in argv[2], argv[2]
+              assert 'proto "$5"' not in argv[2], argv[2]
+              assert argv[4:] == ['/usr/sbin/ufw', 'allow', '192.0.2.0/24', '443'], argv
+              assert '""' not in argv[2] and '  ""' not in argv[2], argv[2]
+              assert emitted[0] == '$ ufw allow from 192.0.2.0/24 to any port 443', emitted
+              assert status['default'].startswith('deny'), status
+              assert status['rules'][0]['from'] == '192.0.2.0/24', status
+
+              backend.firewall_add_source_rule(
+                  'deny', '22', 'tcp', '2001:db8::7/64', lambda _line: None)
+              argv, elevated = calls[-1]
+              assert argv[4:] == ['/usr/sbin/ufw', 'deny', '2001:db8::/64', '22', 'tcp'], argv
+              assert 'proto "$5"' in argv[2], argv[2]
+          finally:
+              backend.shutil.which, backend.run = real_which, real_run
+          print('source-specific firewall rules ok')
+          PY
 
       - name: Build package
         run: sh build-deb.sh
