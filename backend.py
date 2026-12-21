@@ -1085,12 +1085,12 @@ def server_memory_config_path():
 
 def check_server_memory(gigabytes):
     """The amount of memory the server may use, as one of the choices it offers."""
+    offered = ", ".join(f"{size} GB" for size in SERVER_MEMORY_CHOICES)
     try:
         value = int(gigabytes)
     except (TypeError, ValueError):
-        raise ValueError("Choose one of the memory sizes the list offers.")
+        raise ValueError(f"Choose one of these amounts: {offered}.")
     if value not in SERVER_MEMORY_CHOICES:
-        offered = ", ".join(f"{size} GB" for size in SERVER_MEMORY_CHOICES)
         raise ValueError(f"Choose one of these amounts: {offered}.")
     return value
 
@@ -4698,14 +4698,14 @@ def schedule_announce_due(state, now=None):
     return moment - datetime.timedelta(seconds=RESTART_NOTICE_SECONDS) <= now
 
 
-def mark_restart_announced(state, now=None):
+def mark_restart_announced(state, moment=None, now=None):
     """Remember that the coming restart was announced, so it is said to everyone only once."""
-    text = schedule_next_text(state, now)
+    text = moment or schedule_next_text(state, now)
     if not text:
         return ""
-    state["announced"] = text
+    state["announced"] = str(text)
     write_schedule(state)
-    return text
+    return state["announced"]
 
 
 def describe_next_run(state, now=None):
