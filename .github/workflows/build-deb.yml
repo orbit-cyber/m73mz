@@ -860,8 +860,11 @@ jobs:
           # Keys missing from the file are added at the end, and the log records the change.
           with open(path, 'w') as fh:
               fh.write('motd=hi\n')
-          changed = backend.save_server_settings(folder, backend.read_server_settings(folder),
-                                                 print)
+          changed = backend.save_server_settings(folder, {'motd': 'hi', 'max-players': '20',
+                                                         'view-distance': '10',
+                                                         'difficulty': 'easy',
+                                                         'gamemode': 'survival',
+                                                         'server-port': '25565'}, print)
           assert sorted(changed) == ['difficulty', 'gamemode', 'max-players',
                                      'server-port', 'view-distance'], changed
           with open(path) as fh:
