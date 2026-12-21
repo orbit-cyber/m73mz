@@ -55,7 +55,8 @@ jobs:
           server_page = app.pages['server']
           assert server_page.memory_var.get() == '2 GB', server_page.memory_var.get()
           assert list(server_page.memory_box.cget('values')) == ['1 GB', '2 GB', '4 GB', '6 GB']
-          assert server_page.memory_box.cget('state') == 'readonly'
+          assert server_page.memory_box.cget('state') == 'normal', server_page.memory_box.cget('state')
+          assert server_page.memory_box.state() == ('readonly',), server_page.memory_box.state()
           assert 'memory' in server_page.memory_note.get().lower(), server_page.memory_note.get()
           server_page.memory_var.set('6 GB')
           server_page.save_memory()
