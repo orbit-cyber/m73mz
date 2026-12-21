@@ -2742,25 +2742,26 @@ class SchedulePage(BasePage):
         """Five minutes before a restart, tell everyone who is playing on the server."""
         if not be.schedule_announce_due(state):
             return
+        moment = be.schedule_next_text(state)
+        if not moment:
+            return
         message = be.RESTART_NOTICE_TEXT
         page = self.app.pages.get("server")
-        if page is not None and page.server.running:
-            def say(text):
-                page.server.say(text)
-        elif be.server_service_state() == "running":
-            folder = state.get("server_folder") or be.default_minecraft_folder()
-
-            def say(text):
-                be.broadcast(folder, text, emit=self.log.append)
-        else:
-            return  # nobody is playing, so there is nobody to tell
         try:
-            say(f"say {message}")
+            if page is not None and page.server.running:
+                page.server.say(f"say {message}")
+                how = "the server console"
+            elif be.server_service_state() == "running":
+                folder = state.get("server_folder") or be.default_minecraft_folder()
+                be.broadcast(folder, message, emit=self.log.append)
+                how = "RCON"
+            else:
+                return  # nobody is playing, so there is nobody to tell
         except Exception as exc:
             self.log.append(f"The restart announcement could not be made: {exc}")
         else:
-            self.log.append(f"Announced to everyone playing: {message}")
-        be.mark_restart_announced(state)
+            self.log.append(f"Announced to everyone playing through {how}: {message}")
+        be.mark_restart_announced(state, moment)
 
     def _restart_server(self, emit):
         """Restart the Minecraft server for the scheduled job, however it is running."""
@@ -2769,10 +2770,20 @@ class SchedulePage(BasePage):
             return be.restart_background_server(emit)
         return page.restart_for_schedule(emit)
 
+    def _sync_server_page(self):
+        """Show the Minecraft server page as it is after a scheduled restart."""
+        page = self.app.pages.get("server")
+        if page is None:
+            return
+        page.refresh_service()
+        if page.server.running:
+            page._show_address(page._server_folder())
+
     def _ran(self, results):
         self._running = False
         state = be.read_schedule()
         be.record_schedule_run(state, results or {})
+        self._sync_server_page()
         self._refresh()
         if not results:
             return
@@ -4485,44 +4496,35 @@ class MinecraftServerPage(BasePage):
         self.set_status(f"The Minecraft server could not restart: {exc}", "bad")
 
     def restart_for_schedule(self, emit=None):
-        """Restart the server for the scheduled job. Returns (worked, sentence, skipped)."""
+        """Restart the server for the scheduled job. Returns (worked, sentence, skipped).
+
+        Runs on the worker thread, so it only touches the server process and systemd;
+        the page is brought up to date again by the caller when this returns.
+        """
         say = emit if emit is not None else (lambda _line: None)
         if self._transitioning:
             return False, "The Minecraft server was already starting or stopping.", False
         if self.server.running:
-            folder = self._server_folder()
-            version = self._version()
             self._transitioning = True
-            self._set_running(True)
-            self.set_status("Restarting the Minecraft server… Please wait.", "info")
             try:
+                folder = self._server_folder()
+                version = self._version()
                 self.server.stop(say)
                 self.server.start(folder, version, self._lines.put,
-                                  memory_gb=be.server_memory())
+                                  on_exit=self._server_exited, memory_gb=be.server_memory())
             finally:
                 self._transitioning = False
-            running = self.server.running
-            self._set_running(running)
-            if running:
-                self._show_address(folder)
-                self._plugins_loaded()
-                self.set_status("The Minecraft server was restarted and is running.", "ok")
+            if self.server.running:
                 return True, "The Minecraft server was restarted.", False
-            self.set_status("The Minecraft server stopped and could not start again.", "bad")
             return False, "The Minecraft server stopped and could not start again.", False
         if self._service_running():
             self._transitioning = True
-            self._set_running(True)
-            self.set_status("Restarting the Minecraft server… Please wait.", "info")
             try:
                 be.restart_server_service(say)
             finally:
                 self._transitioning = False
-                self.refresh_service()
             if self._service_running():
-                self.set_status("The Minecraft server was restarted and is running.", "ok")
                 return True, "The Minecraft server was restarted.", False
-            self.set_status("The Minecraft server stopped and could not start again.", "bad")
             return False, "The Minecraft server stopped and could not start again.", False
         return True, "The Minecraft server is not running.", True
 
