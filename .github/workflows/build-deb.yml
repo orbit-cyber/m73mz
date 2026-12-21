@@ -1384,9 +1384,11 @@ jobs:
           @@end
           """
           report = backend.parse_fail2ban_report(textwrap.dedent(raw))
-          assert report['installed'] is True and report['running'] is True, report
+          assert report['installed'] is True, report
+          assert report['running'] is True, report
           sshd = report['jails']['sshd']
-          assert sshd['enabled'] is True and sshd['failed'] == 42, sshd
+          assert sshd['enabled'] is True, sshd
+          assert sshd['failed'] == 42, sshd
           assert sshd['banned'] == [{'ip': '203.0.113.9', 'until': 1700000000},
                                     {'ip': '198.51.100.7', 'until': None}], sshd
           assert report['jails']['m73mz-website'] == {'enabled': False, 'banned': [],
