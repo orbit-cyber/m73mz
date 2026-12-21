@@ -264,6 +264,19 @@ def open_sharing_link(emit, tunnel, local_address, lines):
                        "Check the internet connection, then try again.")
 
 
+def open_playit_agent(emit, agent, lines):
+    """Download the official Playit agent if needed, then run it for the Minecraft server."""
+    be.ensure_playit(emit)
+    agent.start(lines.put)
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        if not agent.running:
+            raise RuntimeError("Playit stopped before it could start. See technical details below.")
+        time.sleep(0.1)
+    emit("Playit is running. Follow its setup link if this computer is not connected yet.")
+    return True
+
+
 class BasePage(ttk.Frame):
     """A page with a heading, a status line, and the command log hidden behind a button."""
 
@@ -2051,7 +2064,7 @@ class SecurityPage(BasePage):
         except ValueError as exc:
             self.set_status(str(exc), "warn")
             return
-        if not be.has_tool("ufw"):
+        if not be.find_tool("ufw"):
             self.set_status("The firewall program (ufw) is not installed. Install it with: "
                             "sudo apt install ufw", "bad")
             return
@@ -3992,13 +4005,15 @@ class MinecraftServerPage(BasePage):
                          "Install and run a Paper Minecraft server. Friends on the same "
                          "network can join with the address shown below.")
         self.server = be.MinecraftServer()
-        self.tunnel = be.Tunnel()
+        self.playit = be.PlayitAgent()
         self._lines = queue.Queue()
         self._running_ui = False
         self._transitioning = False
         self._address = ""
         self._public_url = ""
         self._sharing = False
+        self._playit_active = False
+        self._playit_claim_url = ""
         self._versions = []
         self._versions_loaded = False
         self._service_state = None
@@ -4106,17 +4121,19 @@ class MinecraftServerPage(BasePage):
 
         self._share_row = ttk.Frame(self.body)
         self._share_row.grid(row=6, column=0, sticky="w", pady=(12, 0))
-        self.share_btn = ttk.Button(self._share_row, text="Share on the internet",
+        self.share_btn = ttk.Button(self._share_row, text="Start Playit",
                                     style="Big.TButton", command=self.share, state="disabled")
         self.share_btn.grid(row=0, column=0)
-        self.unshare_btn = ttk.Button(self._share_row, text="Stop sharing",
+        self.unshare_btn = ttk.Button(self._share_row, text="Stop Playit",
                                       command=self.stop_sharing, state="disabled")
         self.unshare_btn.grid(row=0, column=1, padx=(10, 0))
         self.copy_link_btn = ttk.Button(self._share_row, text="Copy public address",
                                         command=self.copy_link, state="disabled")
         self.copy_link_btn.grid(row=0, column=2, padx=(10, 0))
-        ttk.Label(self._share_row, text="(works anywhere, not only at home)",
-                  style="Muted.TLabel").grid(row=0, column=3, padx=(10, 0))
+        ttk.Button(self._share_row, text="Open Playit website",
+                   command=self.open_playit_website).grid(row=0, column=3, padx=(10, 0))
+        ttk.Label(self._share_row, text="(no port forwarding needed)",
+                  style="Muted.TLabel").grid(row=0, column=4, padx=(10, 0))
 
         self.public_var = tk.StringVar(value="")
         self.public_label = tk.Label(
@@ -4126,14 +4143,27 @@ class MinecraftServerPage(BasePage):
         self.public_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
         self.public_note = ttk.Label(
-            self.body, style="Muted.TLabel", wraplength=680, justify="left",
-            text="Your Minecraft server needs a small free helper on each player's computer "
-                 "to use this address; the line for them to run is under the technical details.")
+            self.body, style="Muted.TLabel", wraplength=760, justify="left",
+            text="")
         self.public_note.grid(row=8, column=0, sticky="w", pady=(4, 0))
         self.public_note.grid_remove()
+        self.playit_address_row = ttk.Frame(self.body)
+        self.playit_address_row.grid(row=9, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(self.playit_address_row, text="Playit address:").grid(row=0, column=0)
+        self.playit_address_var = tk.StringVar(value="")
+        self.playit_address_entry = ttk.Entry(
+            self.playit_address_row, textvariable=self.playit_address_var, state="disabled")
+        self.playit_address_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
+        self.playit_address_entry.bind("<Return>", lambda _event: self.use_playit_address())
+        self.use_playit_address_btn = ttk.Button(
+            self.playit_address_row, text="Use this address", command=self.use_playit_address,
+            state="disabled")
+        self.use_playit_address_btn.grid(row=0, column=2)
+        self.playit_address_row.columnconfigure(1, weight=1)
+        self.playit_address_row.grid_remove()
 
         command_row = ttk.Frame(self.body)
-        command_row.grid(row=9, column=0, sticky="ew", pady=(12, 0))
+        command_row.grid(row=10, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(command_row, text="Command:").grid(row=0, column=0)
         self.command_var = tk.StringVar(value="")
         self.command_entry = ttk.Entry(command_row, textvariable=self.command_var,
@@ -4146,7 +4176,7 @@ class MinecraftServerPage(BasePage):
         command_row.columnconfigure(1, weight=1)
 
         shortcuts = ttk.Frame(self.body)
-        shortcuts.grid(row=10, column=0, sticky="ew", pady=(8, 0))
+        shortcuts.grid(row=11, column=0, sticky="ew", pady=(8, 0))
         self.shortcut_buttons = {}
         for column in range(4):
             shortcuts.columnconfigure(column, weight=1, uniform="shortcut")
@@ -4161,7 +4191,7 @@ class MinecraftServerPage(BasePage):
             self.shortcut_buttons[label] = button
 
         backup_row = ttk.Frame(self.body)
-        backup_row.grid(row=11, column=0, sticky="w", pady=(12, 0))
+        backup_row.grid(row=12, column=0, sticky="w", pady=(12, 0))
         ttk.Button(backup_row, text="Back up the Minecraft world…",
                    command=lambda: self.app.show_page("backups")).grid(row=0, column=0)
         ttk.Label(backup_row, text="(one file with the world and the website)",
@@ -4169,10 +4199,10 @@ class MinecraftServerPage(BasePage):
 
         self.storage = StoragePanel(self.body, self._server_folder,
                                     "Storage for the Minecraft server")
-        self.storage.grid(row=12, column=0, sticky="ew", pady=(14, 0))
+        self.storage.grid(row=13, column=0, sticky="ew", pady=(14, 0))
 
         service_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
-        service_card.grid(row=13, column=0, sticky="ew", pady=(14, 0))
+        service_card.grid(row=14, column=0, sticky="ew", pady=(14, 0))
         service_card.columnconfigure(0, weight=1)
         ttk.Label(service_card, text="Keep the server running on its own",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -4198,7 +4228,7 @@ class MinecraftServerPage(BasePage):
             row=3, column=0, sticky="w", pady=(10, 0))
 
         settings_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
-        settings_card.grid(row=14, column=0, sticky="ew", pady=(14, 0))
+        settings_card.grid(row=15, column=0, sticky="ew", pady=(14, 0))
         settings_card.columnconfigure(1, weight=1)
         ttk.Label(settings_card, text="Server settings",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -4401,6 +4431,8 @@ class MinecraftServerPage(BasePage):
     def stop(self):
         if self._transitioning:
             return
+        if self.playit.running:
+            self.stop_sharing()
         if not self.server.running:
             if self._service_running():
                 self._transitioning = True
@@ -4411,8 +4443,6 @@ class MinecraftServerPage(BasePage):
                 return
             self._set_running(False)
             return
-        if self.tunnel.running:
-            self.stop_sharing()
         self._transitioning = True
         self._set_running(True)
         self.set_status("Stopping the Minecraft server… Please wait.", "info")
@@ -4739,51 +4769,70 @@ class MinecraftServerPage(BasePage):
         self.set_status("The address is copied. Paste it into a message to your friends.", "ok")
 
     def share(self):
-        if self._sharing or self.tunnel.running:
+        if self._sharing or self.playit.running:
             return
         if not self._server_running():
-            self.set_status("Start the Minecraft server first, then share it.", "warn")
+            self.set_status("Start the Minecraft server first, then start Playit.", "warn")
             return
-        port = be.server_port(self._server_folder())
         self._sharing = True
-        self.set_status("Opening a secure sharing link… This takes a few seconds.", "info")
+        self._playit_claim_url = ""
+        self.set_status("Starting Playit… The agent downloads the first time you use it.", "info")
+        self._set_playit_controls()
         Job(self, self.log, [self.share_btn, self.unshare_btn, self.copy_link_btn,
-                             self.details_btn],
-            lambda emit: open_sharing_link(emit, self.tunnel, f"tcp://127.0.0.1:{port}",
-                                           self._lines),
-            on_finish=self._sharing_started, on_error=self._sharing_failed).start()
+                             self.use_playit_address_btn, self.details_btn],
+            lambda emit: open_playit_agent(emit, self.playit, self._lines),
+            on_finish=self._playit_started, on_error=self._sharing_failed).start()
 
-    def _sharing_started(self, address):
+    def _playit_started(self, _result):
         self._sharing = False
-        if not address:
-            self._set_sharing(False)
-            self.set_status("The sharing link could not be made. See details below.", "bad")
-            return
-        self._public_url = address
-        self.clipboard_clear()
-        self.clipboard_append(address)
-        self.public_var.set(f"Your server can be reached from anywhere at:\n{address}")
-        self.public_label.grid()
-        self.public_note.grid()
-        self._set_sharing(True)
-        self.set_status("Your server has a public address now, and it is copied. "
-                        "Send it to your players.", "ok")
-        host = address.split("://")[-1].rstrip("/")
+        self._playit_active = self.playit.running
         port = be.server_port(self._server_folder())
-        self.log.append(f"Public address: {address}")
-        self.log.append(f"Players run: cloudflared access tcp --hostname {host} "
-                        f"--url 127.0.0.1:{port} and then join 127.0.0.1:{port} in Minecraft")
+        self.public_note.configure(
+            text=("If this is the first time, approve the Playit page that opens to connect this "
+                  "computer to your account. Then create a Minecraft Java tunnel in Playit's "
+                  "Tunnels page for server port " + str(port) + ". Copy the public address into "
+                  "the box below. Keep Playit and the Minecraft server running while friends play."))
+        self.public_note.grid()
+        self.playit_address_row.grid()
+        self._set_playit_controls()
+        self.set_status("Playit is running. Connect this computer, create a Minecraft tunnel, "
+                        "then paste its address below.", "info")
 
     def _sharing_failed(self, exc):
         self._sharing = False
         self.show_details(True)
-        self._set_sharing(False)
-        self.set_status(f"The sharing link could not be made: {exc}", "bad")
+        self._set_playit_controls()
+        self.set_status(f"Playit could not be started: {exc}", "bad")
+
+    def open_playit_website(self):
+        webbrowser.open("https://playit.gg/login/create")
+
+    def use_playit_address(self):
+        try:
+            address = be.check_playit_address(self.playit_address_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        if not self.playit.running:
+            self.set_status("Start Playit first, then use the address from its Tunnels page.", "warn")
+            return
+        self._public_url = address
+        self.clipboard_clear()
+        self.clipboard_append(address)
+        self.public_var.set(f"Minecraft players join at:\n{address}")
+        self.public_label.grid()
+        self._set_playit_controls()
+        self.set_status("Address copied. Send it to your players, and keep Playit and the server "
+                        "running.", "ok")
+        self.log.append(f"Playit address to share: {address}")
 
     def stop_sharing(self):
-        self.tunnel.stop(self.log.append)
-        self._set_sharing(False)
-        self.set_status("Sharing is off. The address no longer works.", "info")
+        self._playit_active = False
+        self.playit.stop(self.log.append)
+        self._public_url = ""
+        self.playit_address_var.set("")
+        self._set_playit_controls()
+        self.set_status("Playit is stopped. Your Minecraft tunnel is offline.", "info")
 
     def copy_link(self):
         if not self._public_url:
@@ -4792,21 +4841,26 @@ class MinecraftServerPage(BasePage):
         self.clipboard_append(self._public_url)
         self.set_status("Public address copied. You can now paste it into a message.", "ok")
 
-    def _set_sharing(self, sharing):
-        if not sharing:
+    def _set_playit_controls(self):
+        running = self.playit.running
+        if not running and not self._sharing:
             self._public_url = ""
             self.public_var.set("")
             self.public_label.grid_remove()
             self.public_note.grid_remove()
+            self.playit_address_row.grid_remove()
         active = self._server_running() and not self._transitioning
         self.share_btn.state(
-            ["!disabled"] if active and not sharing and not self._sharing else ["disabled"])
-        self.unshare_btn.state(["!disabled"] if sharing else ["disabled"])
-        self.copy_link_btn.state(["!disabled"] if sharing else ["disabled"])
+            ["!disabled"] if active and not running and not self._sharing else ["disabled"])
+        self.unshare_btn.state(["!disabled"] if running else ["disabled"])
+        self.copy_link_btn.state(["!disabled"] if self._public_url and running else ["disabled"])
+        self.playit_address_entry.state(["!disabled"] if running else ["disabled"])
+        self.use_playit_address_btn.state(["!disabled"] if running else ["disabled"])
 
     def close(self):
-        if self.tunnel.running:
-            self.tunnel.stop()
+        self._playit_active = False
+        if self.playit.running:
+            self.playit.stop()
         if self.server.running:
             self.server.stop()
 
@@ -4834,7 +4888,7 @@ class MinecraftServerPage(BasePage):
         self.service_remove_btn.state(
             ["!disabled"] if self._service_state in ("running", "stopped") and not busy
             else ["disabled"])
-        self._set_sharing(self.tunnel.running)
+        self._set_playit_controls()
         if active:
             self._address_row.grid()
         else:
@@ -4982,12 +5036,27 @@ class MinecraftServerPage(BasePage):
                     else:
                         self._handle_versions(item)
                 else:
-                    self.log.append(item)
+                    text = str(item)
+                    self.log.append(text)
+                    match = be.PLAYIT_CLAIM_RE.search(text)
+                    if match and match.group(0) != self._playit_claim_url:
+                        self._playit_claim_url = match.group(0)
+                        self.log.append(f"Opening Playit setup page: {self._playit_claim_url}")
+                        try:
+                            webbrowser.open(self._playit_claim_url)
+                        except Exception as exc:
+                            self.log.append(f"Could not open the Playit setup page: {exc}")
         except queue.Empty:
             pass
+        if self._playit_active and not self.playit.running:
+            self._playit_active = False
+            self._public_url = ""
+            self.playit_address_var.set("")
+            self._set_playit_controls()
+            self.set_status("Playit stopped. Your Minecraft tunnel is offline.", "warn")
         if self._running_ui and not self._transitioning and not self.server.running:
-            if self.tunnel.running:
-                self.tunnel.stop()
+            if self.playit.running:
+                self.stop_sharing()
             self._set_running(False)
             self.set_status("The Minecraft server stopped.", "info")
         self.after(150, self._drain)
@@ -6110,14 +6179,13 @@ HELP_TOPICS = (
     },
     {
         "question": "My friend cannot join my server",
-        "answer": ("Press “Start the server” on the Minecraft server page and copy the address "
-                   "shown there to your friend. That address works on computers at home only; for "
-                   "a friend elsewhere press “Share on the internet” and send that address, and "
-                   "your friend runs the cloudflared line under the technical details. If the "
-                   "server was made safer with the whitelist on, only names on the list may "
-                   "join, so add your friend on the Players page. If it still does not work, "
-                   "allow the Minecraft server port with the Hosting firewall preset on the "
-                   "Security checkup page."),
+        "answer": ("Press “Start the server” on the Minecraft server page. For a friend outside "
+                   "your home, press “Start Playit”. The first time, approve the Playit page that "
+                   "opens, then make a Minecraft Java tunnel in Playit's Tunnels page for the "
+                   "server port shown in m73mz. Copy Playit's address into the box on the server "
+                   "page and send it to your friend. Keep Playit and the Minecraft server running "
+                   "while they play; no router changes or extra program on your friend's computer "
+                   "are needed. If the whitelist is on, add your friend on the Players page first."),
         "page": ("server", "Open the Minecraft server page"),
     },
     {

@@ -47,19 +47,39 @@ class ToolMissing(RuntimeError):
         self.package = package
 
 
+TOOL_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+
+
+def find_tool(name):
+    """The full path of a program, looking in the usual system folders as well.
+
+    A desktop session on Debian does not always put /usr/sbin on PATH, where ufw
+    and chkrootkit live, so those folders are looked in too. Returns None when
+    the program is not there.
+    """
+    path = shutil.which(name)
+    if path:
+        return path
+    for folder in TOOL_DIRS:
+        candidate = os.path.join(folder, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def has_tool(name):
     return shutil.which(name) is not None
 
 
 def _require(tool, package):
-    path = shutil.which(tool)
+    path = find_tool(tool)
     if not path:
         raise ToolMissing(tool, package)
     return path
 
 
 def _pkexec():
-    path = shutil.which("pkexec")
+    path = find_tool("pkexec")
     if not path:
         raise RuntimeError("pkexec is not installed. Install it with: sudo apt install pkexec")
     return path
@@ -375,7 +395,7 @@ def apply_hosting_preset(website_port, minecraft_port, rcon_port, allow_ssh, emi
 # -------------------------------------------------------------- antivirus
 
 def clamav_version():
-    path = shutil.which("clamscan")
+    path = find_tool("clamscan")
     if not path:
         return None
     try:
@@ -2386,6 +2406,108 @@ class Tunnel:
             on_line("Sharing stopped. The address no longer works.")
 
 
+# ------------------------------------------------------- Playit for Minecraft
+
+PLAYIT_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz")
+PLAYIT_ASSETS = {
+    "x86_64": "playit-linux-amd64",
+    "aarch64": "playit-linux-aarch64",
+    "armv7l": "playit-linux-armv7",
+    "i686": "playit-linux-i686",
+}
+PLAYIT_DOWNLOAD = "https://github.com/playit-cloud/playit-agent/releases/latest/download/{}"
+PLAYIT_ADDRESS_RE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)"
+    r"(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*"
+    r"(?::([0-9]{1,5}))?$")
+PLAYIT_CLAIM_RE = re.compile(r"https://playit\.gg/claim/[0-9a-fA-F]+")
+
+
+def playit_path():
+    """The Playit agent we downloaded, else one installed on PATH, else None."""
+    downloaded = os.path.join(PLAYIT_DIR, "playit")
+    if os.path.isfile(downloaded) and os.access(downloaded, os.X_OK):
+        return downloaded
+    return shutil.which("playit") or shutil.which("playit-cli")
+
+
+def ensure_playit(emit, progress=None):
+    """Download the official Playit Linux agent into the user's data folder if needed."""
+    found = playit_path()
+    if found:
+        emit(f"Using Playit at {found}")
+        return found
+    asset = PLAYIT_ASSETS.get(os.uname().machine)
+    if asset is None:
+        raise RuntimeError("There is no Playit download for this kind of computer. "
+                           "Choose Linux at https://playit.gg/download instead.")
+    os.makedirs(PLAYIT_DIR, exist_ok=True)
+    target = os.path.join(PLAYIT_DIR, "playit")
+    emit("Downloading the Playit agent from its official GitHub releases…")
+    _download(PLAYIT_DOWNLOAD.format(asset), target, emit, progress=progress)
+    os.chmod(target, 0o755)
+    emit(f"Playit is ready at {target}")
+    return target
+
+
+def check_playit_address(address):
+    """Validate a Minecraft address copied from Playit's Tunnels page."""
+    address = str(address or "").strip()
+    match = PLAYIT_ADDRESS_RE.fullmatch(address)
+    if not match:
+        raise ValueError("Paste the Playit address only, such as example.joinmc.link or "
+                         "example.ply.gg:12345 — do not include http://.")
+    if match.group(1) and not 1 <= int(match.group(1)) <= 65535:
+        raise ValueError("The port in the Playit address must be between 1 and 65535.")
+    return address
+
+
+class PlayitAgent:
+    """Run Playit's own agent while the Minecraft server is shared from this page."""
+
+    def __init__(self):
+        self._proc = None
+
+    @property
+    def running(self):
+        return self._proc is not None and self._proc.poll() is None
+
+    def start(self, on_line):
+        if self.running:
+            raise RuntimeError("Playit is already running from this page.")
+        binary = playit_path()
+        if not binary:
+            raise RuntimeError("The Playit agent is not installed yet.")
+        proc = subprocess.Popen(
+            [binary, "--stdout"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        self._proc = proc
+
+        def pump():
+            try:
+                for line in proc.stdout:
+                    on_line(line.rstrip("\n"))
+            finally:
+                code = proc.wait()
+                on_line(f"[Playit stopped — exit code {code}]")
+
+        threading.Thread(target=pump, daemon=True).start()
+        return proc
+
+    def stop(self, on_line=None):
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+        if on_line is not None:
+            on_line("Playit stopped. Your Minecraft tunnel is offline.")
+
+
 # -------------------------------------------------- minecraft moderation
 
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "m73mz")
@@ -2863,7 +2985,7 @@ def minecraft_security_settings(server_folder):
 
 def pending_security_updates(timeout=UPDATE_TIMEOUT):
     """How many Debian security updates are waiting, or None when it cannot be told."""
-    apt_get = shutil.which("apt-get")
+    apt_get = find_tool("apt-get")
     if not apt_get:
         return None
     try:
@@ -2910,7 +3032,7 @@ def security_checkup(server_folder=None, site_folder=None, emit=None):
     results = []
 
     say("Checking the firewall…")
-    ufw = shutil.which("ufw")
+    ufw = find_tool("ufw")
     enabled = firewall_enabled() if ufw else None
     if not ufw:
         results.append(_check(
@@ -3462,7 +3584,7 @@ def download_update(deb_url, deb_name="", emit=None, progress=None):
 
 
 def _open_with_desktop(path, what):
-    opener = shutil.which("xdg-open") or shutil.which("gio")
+    opener = find_tool("xdg-open") or find_tool("gio")
     if not opener:
         raise RuntimeError(f"There is no program here to open a {what}.")
     argv = [opener, path] if os.path.basename(opener) == "xdg-open" else [opener, "open", path]
@@ -5186,7 +5308,7 @@ def create_own_key(emit=None):
     if found is not None:
         say(f"This computer already has a key: {found[0]}")
         return found
-    ssh_keygen = shutil.which("ssh-keygen")
+    ssh_keygen = find_tool("ssh-keygen")
     if not ssh_keygen:
         raise ToolMissing("ssh-keygen", "openssh-client")
     os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
@@ -5556,7 +5678,7 @@ def server_service_state():
         return "not installed"
     if not has_tool("systemctl"):
         return "stopped"
-    proc = run([shutil.which("systemctl"), "--user", "is-active", f"{SERVER_UNIT}.service"],
+    proc = run([find_tool("systemctl"), "--user", "is-active", f"{SERVER_UNIT}.service"],
                timeout=30)
     state = (proc.stdout or "").strip()
     return "running" if state in ("active", "activating", "reloading") else "stopped"
@@ -6024,7 +6146,7 @@ def server_service_pid():
     """The process id of the server running as the background service, or None."""
     if not has_tool("systemctl"):
         return None
-    proc = run([shutil.which("systemctl"), "--user", "show", "--property", "MainPID",
+    proc = run([find_tool("systemctl"), "--user", "show", "--property", "MainPID",
                 "--value", f"{SERVER_UNIT}.service"], timeout=30)
     try:
         pid = int((proc.stdout or "").strip())

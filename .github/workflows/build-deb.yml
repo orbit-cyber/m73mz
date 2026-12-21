@@ -406,6 +406,42 @@ jobs:
           print('sharing link ok')
           PY
 
+      - name: Test the Playit Minecraft agent
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, time, backend
+
+          folder = tempfile.mkdtemp()
+          fake = os.path.join(folder, 'playit')
+          with open(fake, 'w') as fh:
+              fh.write('#!/bin/sh\n'
+                       'echo "Playit agent ready"\n'
+                       'sleep 30\n')
+          os.chmod(fake, 0o755)
+          backend.PLAYIT_DIR = folder
+          assert backend.playit_path() == fake
+          assert backend.ensure_playit(print) == fake
+          assert backend.check_playit_address('sample.joinmc.link') == 'sample.joinmc.link'
+          assert backend.check_playit_address('sample.ply.gg:25565') == 'sample.ply.gg:25565'
+          try:
+              backend.check_playit_address('https://sample.joinmc.link')
+              raise AssertionError('web URLs are not Minecraft server addresses')
+          except ValueError:
+              pass
+
+          lines = []
+          agent = backend.PlayitAgent()
+          agent.start(lines.append)
+          deadline = time.time() + 10
+          while not lines and time.time() < deadline:
+              time.sleep(0.1)
+          assert agent.running and lines == ['Playit agent ready'], (agent.running, lines)
+          agent.stop(lines.append)
+          assert not agent.running
+          assert lines[-1] == 'Playit stopped. Your Minecraft tunnel is offline.'
+          print('Playit Minecraft agent ok')
+          PY
+
       - name: Test the Minecraft plugin manager
         run: |
           python3 -c "
@@ -1876,7 +1912,7 @@ jobs:
           assert state['enabled'] is False, state
           assert backend.schedule_next_run(state) is None
           assert backend.schedule_due(state) is False
-          assert backend.describe_next_run(state).startswith('Off'), backend.describe_next_run(state)
+          assert 'off' in backend.describe_next_run(state).lower(), backend.describe_next_run(state)
           assert backend.schedule_jobs(state) == ['scan', 'checkup', 'backup', 'restart'], state['jobs']
 
           # A time has to look like a time.
