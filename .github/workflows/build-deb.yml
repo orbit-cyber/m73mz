@@ -1384,6 +1384,7 @@ jobs:
           @@end
           """
           report = backend.parse_fail2ban_report(textwrap.dedent(raw))
+          print('PARSED', report)
           assert report['installed'] is True, report
           assert report['running'] is True, report
           sshd = report['jails']['sshd']
