@@ -1332,7 +1332,7 @@ jobs:
       - name: Test the intrusion blocking panel
         run: |
           python3 - <<'PY'
-          import os, tempfile, backend
+          import os, tempfile, textwrap, backend
 
           work = tempfile.mkdtemp()
           jail_dir = os.path.join(work, 'fail2ban', 'jail.d')
@@ -1383,7 +1383,7 @@ jobs:
           {"sshd|203.0.113.9": 1700000000, "sshd|198.51.100.7": null}
           @@end
           """
-          report = backend.parse_fail2ban_report(raw)
+          report = backend.parse_fail2ban_report(textwrap.dedent(raw))
           assert report['installed'] is True and report['running'] is True, report
           sshd = report['jails']['sshd']
           assert sshd['enabled'] is True and sshd['failed'] == 42, sshd
