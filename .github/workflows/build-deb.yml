@@ -1847,7 +1847,8 @@ jobs:
 
           # Less than 2 GB left, or less than ten percent of the disk, is a warning.
           assert backend.storage_is_low(1024 ** 3, 200 * 1024 ** 3)
-          assert backend.storage_is_low(20 * 1024 ** 3, 200 * 1024 ** 3)
+          assert backend.storage_is_low(15 * 1024 ** 3, 200 * 1024 ** 3)
+          assert not backend.storage_is_low(20 * 1024 ** 3, 200 * 1024 ** 3)
           assert not backend.storage_is_low(30 * 1024 ** 3, 200 * 1024 ** 3)
           low = dict(report, low=True, free=1024 ** 3, free_text='1.0 GB')
           assert 'Less than 2 GB' in backend.describe_storage(low)
