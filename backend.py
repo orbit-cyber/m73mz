@@ -1233,6 +1233,154 @@ class MinecraftServer:
             on_line("Server stopped.")
 
 
+# ------------------------------------------------------- server stop trouble
+
+LOG_TAIL_LINES = 5
+LOG_PROBLEM_LIMIT = 30
+LOG_ERROR_RE = re.compile(r"(?i)(error|exception|severe|fatal|caused by)")
+LOG_WARNING_RE = re.compile(r"(?i)\bwarn(?:ing)?\b")
+LOG_CAUSES = (
+    ("memory",
+     re.compile(r"(?i)(OutOfMemoryError|Java heap space|GC overhead limit exceeded|"
+                  r"out of memory|insufficient memory|cannot create native thread)"),
+     "The server ran out of memory. Close some other programs on this computer before "
+     "starting it again, and try a smaller view-distance in the server settings so the world "
+     "takes less memory."),
+    ("port",
+     re.compile(r"(?i)(Address already in use|BindException|FAILED TO BIND TO PORT|"
+                  r"Perhaps a server is already running on that port)"),
+     "Another program is already using the server's port ({port}). Close the other server or "
+     "program that uses that port, then start this server again."),
+    ("java",
+     re.compile(r"(?i)(UnsupportedClassVersionError|more recent version of the Java Runtime|"
+                  r"requires Java|class file version)"),
+     "The server needs a newer Java version than it found. Press “Install the server” again so "
+     "the right Java is downloaded, then start the server."),
+    ("plugin",
+     re.compile(r"(?i)(Could not load 'plugins/|Could not load plugin|Failed to load plugin|"
+                  r"Error occurred while enabling|Error occurred while disabling|"
+                  r"InvalidPluginException|Exception while enabling plugin)"),
+     "A plugin could not be loaded or switched on. Move the plugin named in the log out of "
+     "the plugins folder (or switch it off on the Plugins page), then start the server "
+     "again."),
+    ("world",
+     re.compile(r"(?i)(corrupt|damaged|StreamCorruptedException|RegionFile|level\.dat|"
+                  r"ZipException)"),
+     "A world file looks damaged. You can put the newest backup back from the Backups page, "
+     "or let the server make a new world by moving the damaged world folder aside first."),
+)
+
+
+def newest_server_log(server_folder):
+    """The newest log file under <server folder>/logs, or '' when there is none."""
+    folder = os.path.join(os.path.expanduser(server_folder or "~"), "logs")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return ""
+    candidates = []
+    for name in names:
+        if not name.lower().endswith((".log", ".log.gz")):
+            continue
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        candidates.append((info.st_mtime, name, path))
+    if not candidates:
+        return ""
+    candidates.sort()
+    return candidates[-1][2]
+
+
+def _read_server_log(path):
+    """The log file's lines, or a RuntimeError when it cannot be read."""
+    try:
+        if path.lower().endswith(".gz"):
+            with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        else:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+    except (OSError, EOFError) as exc:
+        raise RuntimeError(f"The log file {os.path.basename(path)} could not be read: {exc}") from exc
+    return [line.rstrip("\r\n") for line in lines]
+
+
+def server_log_trouble(server_folder, emit=None):
+    """Read the newest server log and say in plain words what went wrong when it stopped.
+
+    Returns {'available', 'log', 'message', 'errors', 'warnings', 'last_lines',
+    'suggestions', 'lines', 'alarming'}.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    path = newest_server_log(server_folder)
+    if not path:
+        return {"available": False, "log": "",
+                "message": "No log file was found in the server folder yet.",
+                "errors": [], "warnings": [], "last_lines": [], "suggestions": [],
+                "lines": [], "alarming": False}
+    name = os.path.basename(path)
+    say(f"Reading the newest log file logs/{name}")
+    lines = _read_server_log(path)
+    say(f"Read {len(lines)} line(s) from logs/{name}")
+    errors, warnings = [], []
+    for line in lines:
+        if LOG_ERROR_RE.search(line):
+            errors.append(line)
+        elif LOG_WARNING_RE.search(line):
+            warnings.append(line)
+    errors = errors[-LOG_PROBLEM_LIMIT:]
+    warnings = warnings[-LOG_PROBLEM_LIMIT:]
+    last_lines = []
+    for line in reversed(lines):
+        if line.strip():
+            last_lines.append(line)
+            if len(last_lines) >= LOG_TAIL_LINES:
+                break
+    last_lines.reverse()
+    problems = errors + warnings
+    suggestions = []
+    port = server_port(server_folder)
+    for _key, pattern, advice in LOG_CAUSES:
+        if any(pattern.search(line) for line in problems):
+            advice = advice.format(port=port)
+            if advice not in suggestions:
+                suggestions.append(advice)
+    alarming = bool(errors or warnings or suggestions)
+    if not alarming:
+        message = (f"Nothing alarming was found in the newest log file logs/{name}. "
+                   "The server stopped without errors.")
+    else:
+        parts = ["Something went wrong when the server stopped."]
+        if errors:
+            parts.append("Error lines:")
+            parts.extend(f"  • {line}" for line in errors)
+        if warnings:
+            parts.append("Severe warning lines:")
+            parts.extend(f"  • {line}" for line in warnings)
+        if last_lines:
+            parts.append("The last lines before it stopped:")
+            parts.extend(f"  • {line}" for line in last_lines)
+        if suggestions:
+            parts.append("What to try:")
+            parts.extend(f"  • {text}" for text in suggestions)
+        else:
+            parts.append("No common cause was recognised in these lines.")
+        message = "\n".join(parts)
+    say(message)
+    picked = []
+    for line in errors + warnings + last_lines:
+        if line not in picked:
+            picked.append(line)
+    return {"available": True, "log": path, "message": message, "errors": errors,
+            "warnings": warnings, "last_lines": last_lines, "suggestions": suggestions,
+            "lines": picked, "alarming": alarming}
+
+
 MODRINTH_API = "https://api.modrinth.com/v2"
 MODRINTH_LOADERS = ["paper", "spigot", "bukkit"]
 USER_AGENT = "m73mz/1.0 (Debian desktop app; https://github.com/orbit-cyber/m73mz)"
@@ -4408,8 +4556,11 @@ def describe_storage(report):
 # ------------------------------------------------------------- schedule
 
 SCHEDULE_FILE = "schedule.json"
-SCHEDULE_JOB_ORDER = ("scan", "checkup", "backup")
-SCHEDULE_JOB_NAMES = {"scan": "Virus scan", "checkup": "Security checkup", "backup": "Backup"}
+SCHEDULE_JOB_ORDER = ("scan", "checkup", "backup", "restart")
+SCHEDULE_JOB_NAMES = {"scan": "Virus scan", "checkup": "Security checkup", "backup": "Backup",
+                      "restart": "Restart the server"}
+RESTART_NOTICE_SECONDS = 5 * 60
+RESTART_NOTICE_TEXT = "The Minecraft server will restart in 5 minutes."
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 WEEKDAY_UNITS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 SCHEDULE_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
@@ -4431,6 +4582,7 @@ def default_schedule():
         "notify": False,
         "last": {},
         "next": "",
+        "announced": "",
         "site_folder": "",
         "server_folder": "",
     }
@@ -4481,7 +4633,7 @@ def read_schedule():
     if isinstance(last, dict):
         state["last"] = {job: entry for job, entry in last.items()
                          if job in SCHEDULE_JOB_ORDER and isinstance(entry, dict)}
-    for key in ("next", "site_folder", "server_folder"):
+    for key in ("next", "announced", "site_folder", "server_folder"):
         if isinstance(data.get(key), str):
             state[key] = data[key]
     return state
@@ -4500,10 +4652,8 @@ def schedule_jobs(state):
     return [job for job in SCHEDULE_JOB_ORDER if state.get("jobs", {}).get(job)]
 
 
-def schedule_next_run(state, now=None):
-    """When the schedule runs next, as a datetime; None when it is switched off."""
-    if not state.get("enabled") or not schedule_jobs(state):
-        return None
+def schedule_moment(state, now=None):
+    """The next planned time from the frequency, weekday and time, even when switched off."""
     try:
         hour, minute = parse_schedule_time(state.get("time"))
     except ValueError:
@@ -4522,10 +4672,40 @@ def schedule_next_run(state, now=None):
     return moment
 
 
+def schedule_next_run(state, now=None):
+    """When the schedule runs next, as a datetime; None when it is switched off."""
+    if not state.get("enabled") or not schedule_jobs(state):
+        return None
+    return schedule_moment(state, now)
+
+
 def schedule_next_text(state, now=None):
     """The next run as an ISO timestamp, or "" when nothing is scheduled."""
     moment = schedule_next_run(state, now)
     return moment.isoformat(timespec="seconds") if moment else ""
+
+
+def schedule_announce_due(state, now=None):
+    """True when it is time to tell everyone playing that the server will restart soon."""
+    if not state.get("enabled") or not state.get("jobs", {}).get("restart"):
+        return False
+    moment = schedule_next_run(state, now)
+    if moment is None:
+        return False
+    if state.get("announced") == moment.isoformat(timespec="seconds"):
+        return False
+    now = now or datetime.datetime.now()
+    return moment - datetime.timedelta(seconds=RESTART_NOTICE_SECONDS) <= now
+
+
+def mark_restart_announced(state, now=None):
+    """Remember that the coming restart was announced, so it is said to everyone only once."""
+    text = schedule_next_text(state, now)
+    if not text:
+        return ""
+    state["announced"] = text
+    write_schedule(state)
+    return text
 
 
 def describe_next_run(state, now=None):
@@ -4551,8 +4731,13 @@ def describe_next_run(state, now=None):
 
 
 def save_schedule(state, now=None):
-    """Store the settings and work out when the next run is."""
-    state["next"] = schedule_next_text(state, now)
+    """Store the settings and work out when the next run is.
+
+    The next time is kept written down even while the schedule is switched off, so a
+    run that comes and goes while it is off can still be listed as skipped.
+    """
+    moment = schedule_moment(state, now) if schedule_jobs(state) else None
+    state["next"] = moment.isoformat(timespec="seconds") if moment else ""
     write_schedule(state)
     return state
 
@@ -4571,6 +4756,27 @@ def schedule_due(state, now=None):
     return moment <= (now or datetime.datetime.now())
 
 
+def schedule_skipped(state, now=None):
+    """True when a planned run came and went while the schedule was switched off."""
+    if state.get("enabled") or not schedule_jobs(state):
+        return False
+    text = state.get("next") or ""
+    if not text:
+        return False
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return moment <= (now or datetime.datetime.now())
+
+
+def skipped_run_results(state, reason):
+    """Result entries that list each ticked job as skipped, with this short reason."""
+    stamp = format_time(time.time())
+    return {job: {"when": stamp, "ok": True, "skipped": True, "detail": reason}
+            for job in schedule_jobs(state)}
+
+
 def record_schedule_run(state, results, now=None):
     """Remember how each job went and work out the next run."""
     last = dict(state.get("last") or {})
@@ -4579,33 +4785,49 @@ def record_schedule_run(state, results, now=None):
     return save_schedule(state, now)
 
 
-def _run_schedule_job(job, site_folder, server_folder, say):
-    """Run one job. Returns (worked, a sentence about how it went)."""
+def restart_background_server(emit=None):
+    """Restart the Minecraft server when it runs as the background service.
+
+    Returns (worked, a sentence about how it went, skipped).
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    if server_service_state() == "running":
+        restart_server_service(say)
+        return True, "The Minecraft server was restarted.", False
+    return True, "The Minecraft server is not running.", True
+
+
+def _run_schedule_job(job, site_folder, server_folder, say, restart=None):
+    """Run one job. Returns (worked, a sentence about how it went, skipped)."""
     if job == "scan":
         code = scan([os.path.expanduser("~")], say, quarantine=True)
         if code == 0:
-            return True, "No viruses were found."
+            return True, "No viruses were found.", False
         if code == 1:
-            return True, "Viruses were found and moved to a safe place."
-        return False, "The scan could not finish."
+            return True, "Viruses were found and moved to a safe place.", False
+        return False, "The scan could not finish.", False
     if job == "checkup":
         results = security_checkup(server_folder, site_folder, say)
         score = security_score(results)
         failed = [item["title"] for item in results if item["status"] == FAIL]
         warned = [item["title"] for item in results if item["status"] == WARN]
         if failed:
-            return False, (f"Score {score} / 100. Needs a look: {', '.join(failed[:3])}.")
+            return False, f"Score {score} / 100. Needs a look: {', '.join(failed[:3])}.", False
         if warned:
-            return True, f"Score {score} / 100, with a warning about {', '.join(warned[:3])}."
-        return True, f"Score {score} / 100. Everything passed."
+            return True, f"Score {score} / 100, with a warning about {', '.join(warned[:3])}.", False
+        return True, f"Score {score} / 100. Everything passed.", False
     if job == "backup":
         path = create_backup(site_folder, server_folder, say)
-        return True, f"Saved {os.path.basename(path)}."
+        return True, f"Saved {os.path.basename(path)}.", False
+    if job == "restart":
+        if restart is not None:
+            return restart(say)
+        return restart_background_server(say)
     raise ValueError(f"unknown scheduled job: {job}")
 
 
-def run_scheduled_jobs(jobs, site_folder, server_folder, emit=None):
-    """Run the given jobs now and return {job: {'when', 'ok', 'detail'}}."""
+def run_scheduled_jobs(jobs, site_folder, server_folder, emit=None, restart=None):
+    """Run the given jobs now and return {job: {'when', 'ok', 'detail', 'skipped'}}."""
     say = emit if emit is not None else (lambda _line: None)
     results = {}
     for job in SCHEDULE_JOB_ORDER:
@@ -4613,25 +4835,37 @@ def run_scheduled_jobs(jobs, site_folder, server_folder, emit=None):
             continue
         say(f"Running the {SCHEDULE_JOB_NAMES[job].lower()}…")
         try:
-            worked, detail = _run_schedule_job(job, site_folder, server_folder, say)
+            worked, detail, skipped = _run_schedule_job(job, site_folder, server_folder, say,
+                                                        restart=restart)
         except Exception as exc:  # one job failing must not stop the others
-            worked, detail = False, f"It could not run: {exc}"
-        results[job] = {"when": format_time(time.time()), "ok": worked, "detail": detail}
+            worked, detail, skipped = False, f"It could not run: {exc}", False
+        results[job] = {"when": format_time(time.time()), "ok": worked, "detail": detail,
+                        "skipped": bool(skipped)}
         say(f"{SCHEDULE_JOB_NAMES[job]}: {detail}")
+        if job == "restart":
+            log_action("restart", f"Skipped — {detail}" if skipped else detail)
     return results
 
 
-def run_schedule_now(emit=None, now=None):
+def run_schedule_now(emit=None, now=None, restart=None):
     """Run the schedule if its time has come: what the app and the timer both call."""
     say = emit if emit is not None else (lambda _line: None)
     state = read_schedule()
+    if schedule_skipped(state, now):
+        results = skipped_run_results(state, "The schedule is switched off.")
+        record_schedule_run(state, results, now)
+        for job in SCHEDULE_JOB_ORDER:
+            entry = results.get(job)
+            if entry:
+                say(f"{SCHEDULE_JOB_NAMES[job]}: skipped — {entry['detail']}")
+        return results
     if not schedule_due(state, now):
         say("Nothing is due right now.")
         return {}
     jobs = schedule_jobs(state)
     site = state.get("site_folder") or default_site_folder()
     server = state.get("server_folder") or default_minecraft_folder()
-    results = run_scheduled_jobs(jobs, site, server, say)
+    results = run_scheduled_jobs(jobs, site, server, say, restart=restart)
     record_schedule_run(state, results, now)
     try:
         notify_schedule_run(results, say)
@@ -5465,6 +5699,8 @@ def schedule_notice(results):
         if not isinstance(entry, dict):
             continue
         outcome = "went well" if entry.get("ok") else "needs a look"
+        if entry.get("skipped"):
+            outcome = "was skipped"
         detail = str(entry.get("detail") or "").strip()
         line = f"{SCHEDULE_JOB_NAMES[job]}: {outcome}"
         if detail:

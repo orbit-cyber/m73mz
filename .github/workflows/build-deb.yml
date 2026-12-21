@@ -1859,7 +1859,7 @@ jobs:
           assert backend.schedule_next_run(state) is None
           assert backend.schedule_due(state) is False
           assert backend.describe_next_run(state).startswith('Off'), backend.describe_next_run(state)
-          assert backend.schedule_jobs(state) == ['scan', 'checkup', 'backup'], state['jobs']
+          assert backend.schedule_jobs(state) == ['scan', 'checkup', 'backup', 'restart'], state['jobs']
 
           # A time has to look like a time.
           for bad in ('', '3', '25:00', '03:60', 'noon'):
@@ -1947,7 +1947,7 @@ jobs:
           # The no-window mode runs only when the time has come.
           state = backend.read_schedule()
           state.update(enabled=True, frequency='daily', time='03:00', jobs={'scan': True,
-                      'checkup': False, 'backup': True})
+                      'checkup': False, 'backup': True, 'restart': False})
           backend.save_schedule(state, now)
           assert backend.run_schedule_now(print, now) == {}
           state = backend.read_schedule()
@@ -2062,6 +2062,111 @@ jobs:
           assert len(calls) == 1 and 'test message' in calls[0][-1].lower(), calls
           backend.shutil.which = real_which
           print('schedule notifications ok')
+          "
+
+      - name: Test the scheduled server restart
+        run: |
+          python3 -c "
+          import datetime, os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(server)
+
+          # Restarting the server is one of the jobs, ticked like the others.
+          assert 'restart' in backend.SCHEDULE_JOB_ORDER, backend.SCHEDULE_JOB_ORDER
+          assert backend.SCHEDULE_JOB_NAMES['restart'] == 'Restart the server'
+          state = backend.read_schedule()
+          assert state['jobs']['restart'] is True, state['jobs']
+
+          # Five minutes before the restart time, the app says so, and only once.
+          now = datetime.datetime(2026, 5, 20, 10, 0, 0)
+          state.update(enabled=True, frequency='daily', time='11:00')
+          backend.save_schedule(state, now)
+          assert backend.schedule_announce_due(state, now) is False
+          assert backend.schedule_announce_due(
+              state, datetime.datetime(2026, 5, 20, 10, 54, 59)) is False
+          assert backend.schedule_announce_due(
+              state, datetime.datetime(2026, 5, 20, 10, 55, 0)) is True
+          assert backend.schedule_announce_due(
+              state, datetime.datetime(2026, 5, 20, 10, 59, 30)) is True
+          assert backend.schedule_announce_due(
+              state, datetime.datetime(2026, 5, 20, 11, 0, 0)) is False
+          text = backend.mark_restart_announced(state, now)
+          assert text == '2026-05-20T11:00:00', text
+          assert backend.read_schedule()['announced'] == '2026-05-20T11:00:00'
+          assert backend.schedule_announce_due(
+              state, datetime.datetime(2026, 5, 20, 10, 55, 0)) is False
+
+          # The message says what is about to happen.
+          assert 'restart' in backend.RESTART_NOTICE_TEXT.lower(), backend.RESTART_NOTICE_TEXT
+          assert '5 minutes' in backend.RESTART_NOTICE_TEXT, backend.RESTART_NOTICE_TEXT
+
+          # Without the restart ticked there is nothing to announce.
+          state = backend.read_schedule()
+          state['jobs'] = {'restart': False, 'scan': True, 'checkup': True, 'backup': True}
+          backend.save_schedule(state, now)
+          assert backend.schedule_announce_due(
+              state, datetime.datetime(2026, 5, 20, 10, 55, 0)) is False
+
+          # With the server not running, the run is skipped with a short reason.
+          state = backend.read_schedule()
+          state.update(enabled=True, frequency='daily', time='03:00',
+                       jobs={'scan': False, 'checkup': False, 'backup': False,
+                             'restart': True})
+          backend.save_schedule(state, now)
+          backend.server_service_state = lambda: 'stopped'
+          results = backend.run_scheduled_jobs(['restart'], site, server)
+          assert results['restart']['skipped'] is True, results['restart']
+          assert results['restart']['ok'] is True, results['restart']
+          assert results['restart']['detail'] == 'The Minecraft server is not running.'
+          assert results['restart']['when'], results['restart']
+
+          # With the background service running, the server is restarted and the
+          # result is written to the action log.
+          calls = []
+          backend.server_service_state = lambda: 'running'
+          backend.restart_server_service = lambda emit=None: calls.append(emit) or True
+          results = backend.run_scheduled_jobs(['restart'], site, server)
+          assert results['restart']['skipped'] is False, results['restart']
+          assert results['restart']['ok'] is True, results['restart']
+          assert results['restart']['detail'] == 'The Minecraft server was restarted.'
+          assert len(calls) == 1, calls
+          log = backend.read_action_log()
+          assert log[0]['action'] == 'restart', log[0]
+          assert log[0]['detail'] == 'The Minecraft server was restarted.', log[0]
+
+          # A restart that does not answer is listed as needing a look.
+          def boom(emit=None):
+              raise RuntimeError('systemd said no')
+          backend.restart_server_service = boom
+          results = backend.run_scheduled_jobs(['restart'], site, server)
+          assert results['restart']['ok'] is False, results['restart']
+          assert 'systemd said no' in results['restart']['detail'], results['restart']
+
+          # A run that comes while the schedule is switched off is skipped too.
+          state = backend.read_schedule()
+          state.update(enabled=False, frequency='daily', time='03:00',
+                       jobs={'scan': False, 'checkup': False, 'backup': False,
+                             'restart': True})
+          backend.save_schedule(state, now)
+          assert backend.schedule_due(state, now) is False
+          assert backend.schedule_skipped(state, now) is False
+          late = datetime.datetime(2026, 5, 21, 3, 0, 30)
+          assert backend.schedule_skipped(state, late) is True
+          ran = backend.run_schedule_now(print, late)
+          assert ran['restart']['skipped'] is True, ran['restart']
+          assert ran['restart']['detail'] == 'The schedule is switched off.', ran['restart']
+          assert backend.schedule_skipped(state, late + datetime.timedelta(minutes=5)) is False
+
+          # The desktop message says a skipped restart was skipped, in plain words.
+          title, body = backend.schedule_notice(results)
+          assert 'Restart the server' in body and 'was skipped' in body, body
+          print('scheduled restart ok')
           "
 
       - name: Test starting m73mz with the computer

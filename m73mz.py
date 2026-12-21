@@ -2588,6 +2588,10 @@ class SchedulePage(BasePage):
             if not entry:
                 label.configure(text="Has not run yet.")
                 continue
+            if entry.get("skipped"):
+                label.configure(text=f"Last run {entry.get('when', '')} — Skipped. "
+                                     f"{entry.get('detail', '')}")
+                continue
             went = "Worked" if entry.get("ok") else "Needs a look"
             label.configure(text=f"Last run {entry.get('when', '')} — {went}. "
                                  f"{entry.get('detail', '')}")
@@ -2710,20 +2714,60 @@ class SchedulePage(BasePage):
     # ------------------------------------------------------------- the clock
 
     def tick(self):
-        """Called every minute: run the jobs when their time has come."""
+        """Called every minute: announce a coming restart, and run what is due."""
         if self._running:
             return
         state = be.read_schedule()
+        if be.schedule_skipped(state):
+            results = be.skipped_run_results(state, "The schedule is switched off.")
+            be.record_schedule_run(state, results)
+            self._refresh()
+            self.set_status(f"A run was skipped because the schedule is switched off. "
+                            f"{be.describe_next_run(self._state)}", "info")
+            return
         if not be.schedule_due(state):
+            self._announce_restart(state)
             return
         folders = (state.get("site_folder") or be.default_site_folder(),
                    state.get("server_folder") or be.default_minecraft_folder())
         self._running = True
         jobs = be.schedule_jobs(state)
-        self.run_job(lambda emit: be.run_scheduled_jobs(jobs, folders[0], folders[1], emit),
+        self.run_job(lambda emit: be.run_scheduled_jobs(jobs, folders[0], folders[1], emit,
+                                                         restart=self._restart_server),
                      [],
                      "Running what the schedule says…",
                      on_finish=self._ran, on_error=self._run_failed)
+
+    def _announce_restart(self, state):
+        """Five minutes before a restart, tell everyone who is playing on the server."""
+        if not be.schedule_announce_due(state):
+            return
+        message = be.RESTART_NOTICE_TEXT
+        page = self.app.pages.get("server")
+        if page is not None and page.server.running:
+            def say(text):
+                page.server.say(text)
+        elif be.server_service_state() == "running":
+            folder = state.get("server_folder") or be.default_minecraft_folder()
+
+            def say(text):
+                be.broadcast(folder, text, emit=self.log.append)
+        else:
+            return  # nobody is playing, so there is nobody to tell
+        try:
+            say(f"say {message}")
+        except Exception as exc:
+            self.log.append(f"The restart announcement could not be made: {exc}")
+        else:
+            self.log.append(f"Announced to everyone playing: {message}")
+        be.mark_restart_announced(state)
+
+    def _restart_server(self, emit):
+        """Restart the Minecraft server for the scheduled job, however it is running."""
+        page = self.app.pages.get("server")
+        if page is None:
+            return be.restart_background_server(emit)
+        return page.restart_for_schedule(emit)
 
     def _ran(self, results):
         self._running = False
@@ -2736,13 +2780,20 @@ class SchedulePage(BasePage):
             be.notify_schedule_run(results, self.log.append)
         except Exception as exc:  # a message that cannot be shown must not undo the run
             self.log.append(f"The desktop message could not be shown: {exc}")
-        failed = [job for job, entry in results.items() if not entry.get("ok")]
+        failed = [job for job, entry in results.items()
+                  if not entry.get("ok") and not entry.get("skipped")]
+        skipped = [job for job, entry in results.items() if entry.get("skipped")]
         if failed:
             names = ", ".join(be.SCHEDULE_JOB_NAMES[job].lower() for job in
                               be.SCHEDULE_JOB_ORDER if job in failed)
             self.set_status(f"The scheduled jobs ran, but these need a look: {names}. "
                             f"{be.describe_next_run(self._state)}", "warn")
             self.show_details(True)
+        elif skipped:
+            names = ", ".join(be.SCHEDULE_JOB_NAMES[job].lower() for job in
+                              be.SCHEDULE_JOB_ORDER if job in skipped)
+            self.set_status(f"The scheduled jobs ran, but the {names} was skipped. "
+                            f"{be.describe_next_run(self._state)}", "info")
         else:
             self.set_status(f"The scheduled jobs ran and all went well. "
                             f"{be.describe_next_run(self._state)}", "ok")
@@ -4168,6 +4219,43 @@ class MinecraftServerPage(BasePage):
             row=len(be.SERVER_SETTINGS_FIELDS) + 2, column=0, columnspan=2, sticky="w",
             pady=(10, 0))
 
+        self._trouble_busy = False
+        self._trouble_lines_shown = False
+        self.trouble_card = ttk.Frame(self, style="Card.TFrame", padding=(18, 16))
+        self.trouble_card.grid(row=6, column=0, sticky="ew", pady=(12, 0))
+        self.trouble_card.columnconfigure(0, weight=1)
+        trouble_head = ttk.Frame(self.trouble_card, style="CardInner.TFrame")
+        trouble_head.grid(row=0, column=0, sticky="ew")
+        trouble_head.columnconfigure(0, weight=1)
+        ttk.Label(trouble_head, text="If the server stops",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.trouble_btn = ttk.Button(trouble_head, text="What went wrong?",
+                                       command=self.check_trouble)
+        self.trouble_btn.grid(row=0, column=1, sticky="e")
+        self.trouble_var = tk.StringVar(
+            value="If the server stops with an error, press “What went wrong?” to read the "
+                  "newest log file.")
+        ttk.Label(self.trouble_card, textvariable=self.trouble_var, style="Card.TLabel",
+                  wraplength=780, justify="left").grid(row=1, column=0, sticky="w",
+                                                        pady=(10, 0))
+        self.trouble_lines_btn = ttk.Button(self.trouble_card, text="Show the log lines",
+                                             command=self.toggle_trouble_lines,
+                                             state="disabled")
+        self.trouble_lines_btn.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self._trouble_lines_frame = ttk.Frame(self.trouble_card, style="CardInner.TFrame")
+        self._trouble_lines_frame.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self._trouble_lines_frame.columnconfigure(0, weight=1)
+        self.trouble_lines_text = tk.Text(
+            self._trouble_lines_frame, wrap="word", state="disabled", relief="flat",
+            padx=8, pady=6, bg="#0f172a", fg="#d5dfee",
+            font=tkfont.nametofont("TkFixedFont"), height=8)
+        self.trouble_lines_text.grid(row=0, column=0, sticky="nsew")
+        trouble_scroll = ttk.Scrollbar(self._trouble_lines_frame, orient="vertical",
+                                        command=self.trouble_lines_text.yview)
+        self.trouble_lines_text.configure(yscrollcommand=trouble_scroll.set)
+        trouble_scroll.grid(row=0, column=1, sticky="ns")
+        self._trouble_lines_frame.grid_remove()
+
         self.set_status("Press “Install the server” to download Paper and Java.", "info")
         self.refresh_service()
         self.folder_var.trace_add("write", self._settings_folder_changed)
@@ -4288,7 +4376,7 @@ class MinecraftServerPage(BasePage):
         folder = self._server_folder()
         try:
             self.server.start(folder, self._version(), self._lines.put,
-                              memory_gb=be.server_memory())
+                              on_exit=self._server_exited, memory_gb=be.server_memory())
         except Exception as exc:
             self._set_running(False)
             self.set_status(f"The Minecraft server could not start: {exc}", "bad")
@@ -4366,7 +4454,8 @@ class MinecraftServerPage(BasePage):
 
         def work(emit):
             self.server.stop(emit)
-            self.server.start(folder, version, self._lines.put, memory_gb=be.server_memory())
+            self.server.start(folder, version, self._lines.put,
+                              on_exit=self._server_exited, memory_gb=be.server_memory())
 
         Job(self, self.log, [], work, on_finish=self._restarted,
             on_error=self._restart_failed).start()
@@ -4394,6 +4483,48 @@ class MinecraftServerPage(BasePage):
         self._transitioning = False
         self.refresh_service()
         self.set_status(f"The Minecraft server could not restart: {exc}", "bad")
+
+    def restart_for_schedule(self, emit=None):
+        """Restart the server for the scheduled job. Returns (worked, sentence, skipped)."""
+        say = emit if emit is not None else (lambda _line: None)
+        if self._transitioning:
+            return False, "The Minecraft server was already starting or stopping.", False
+        if self.server.running:
+            folder = self._server_folder()
+            version = self._version()
+            self._transitioning = True
+            self._set_running(True)
+            self.set_status("Restarting the Minecraft server… Please wait.", "info")
+            try:
+                self.server.stop(say)
+                self.server.start(folder, version, self._lines.put,
+                                  memory_gb=be.server_memory())
+            finally:
+                self._transitioning = False
+            running = self.server.running
+            self._set_running(running)
+            if running:
+                self._show_address(folder)
+                self._plugins_loaded()
+                self.set_status("The Minecraft server was restarted and is running.", "ok")
+                return True, "The Minecraft server was restarted.", False
+            self.set_status("The Minecraft server stopped and could not start again.", "bad")
+            return False, "The Minecraft server stopped and could not start again.", False
+        if self._service_running():
+            self._transitioning = True
+            self._set_running(True)
+            self.set_status("Restarting the Minecraft server… Please wait.", "info")
+            try:
+                be.restart_server_service(say)
+            finally:
+                self._transitioning = False
+                self.refresh_service()
+            if self._service_running():
+                self.set_status("The Minecraft server was restarted and is running.", "ok")
+                return True, "The Minecraft server was restarted.", False
+            self.set_status("The Minecraft server stopped and could not start again.", "bad")
+            return False, "The Minecraft server stopped and could not start again.", False
+        return True, "The Minecraft server is not running.", True
 
     def send_command(self):
         command = self.command_var.get().strip()
@@ -4769,6 +4900,65 @@ class MinecraftServerPage(BasePage):
             self.refresh_usage()
         self.after(15000, self._usage_tick)
 
+    def check_trouble(self):
+        """Read the newest log file and show in plain words what went wrong."""
+        if self._trouble_busy:
+            return
+        self._trouble_busy = True
+        self.trouble_btn.state(["disabled"])
+        self.trouble_lines_btn.state(["disabled"])
+        self.trouble_var.set("Reading the newest log file…")
+        folder = self._server_folder()
+        Job(self, QuietLog(), [self.trouble_btn],
+            lambda emit: be.server_log_trouble(folder, emit),
+            on_finish=self._show_trouble, on_error=self._trouble_failed).start()
+
+    def _show_trouble(self, report):
+        self._trouble_busy = False
+        self.trouble_btn.state(["!disabled"])
+        if not report:
+            return
+        self.trouble_var.set(report["message"])
+        lines = report.get("lines") or []
+        self.trouble_lines_text.configure(state="normal")
+        self.trouble_lines_text.delete("1.0", "end")
+        if lines:
+            self.trouble_lines_text.insert("end", "\n".join(lines) + "\n")
+        self.trouble_lines_text.configure(state="disabled")
+        self.trouble_lines_btn.state(["!disabled"] if lines else ["disabled"])
+        if not lines:
+            self._show_trouble_lines(False)
+
+    def _trouble_failed(self, exc):
+        self._trouble_busy = False
+        self.trouble_btn.state(["!disabled"])
+        self.trouble_lines_btn.state(["disabled"])
+        self._show_trouble_lines(False)
+        self.trouble_var.set(f"The newest log file could not be read: {exc}")
+
+    def toggle_trouble_lines(self):
+        self._show_trouble_lines(not self._trouble_lines_shown)
+
+    def _show_trouble_lines(self, show):
+        if show:
+            self._trouble_lines_frame.grid()
+            self.trouble_lines_btn.configure(text="Hide the log lines")
+        else:
+            self._trouble_lines_frame.grid_remove()
+            self.trouble_lines_btn.configure(text="Show the log lines")
+        self._trouble_lines_shown = bool(show)
+
+    def _server_exited(self, code):
+        """Called from the server's output thread when the process has ended."""
+        self._lines.put(("exited", code))
+
+    def _server_exit_seen(self, code):
+        """When the server ended with an error, say what went wrong in the card below."""
+        if self._transitioning or self.server.running:
+            return
+        if code:
+            self.check_trouble()
+
     def _handle_versions(self, event):
         kind, payload = event
         if kind == "versions":
@@ -4785,7 +4975,10 @@ class MinecraftServerPage(BasePage):
             while True:
                 item = self._lines.get_nowait()
                 if isinstance(item, tuple):
-                    self._handle_versions(item)
+                    if item[0] == "exited":
+                        self._server_exit_seen(item[1])
+                    else:
+                        self._handle_versions(item)
                 else:
                     self.log.append(item)
         except queue.Empty:
@@ -6227,11 +6420,16 @@ def run_schedule_cli(argv):
     for job in be.SCHEDULE_JOB_ORDER:
         entry = results.get(job)
         if entry:
-            print(f"{be.SCHEDULE_JOB_NAMES[job]}: {'ok' if entry['ok'] else 'needs a look'} — "
-                  f"{entry['detail']}", flush=True)
+            if entry.get("skipped"):
+                outcome = "skipped"
+            else:
+                outcome = "ok" if entry["ok"] else "needs a look"
+            print(f"{be.SCHEDULE_JOB_NAMES[job]}: {outcome} — {entry['detail']}",
+                  flush=True)
     state = be.read_schedule()
     print(be.describe_next_run(state), flush=True)
-    return 0 if all(entry.get("ok") for entry in results.values()) else 1
+    return 0 if all(entry.get("ok") or entry.get("skipped")
+                    for entry in results.values()) else 1
 
 
 def main():
