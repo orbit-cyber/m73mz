@@ -98,6 +98,14 @@ jobs:
           server_page.toggle_trouble_lines()
           assert server_page.trouble_lines_btn.cget('text') == 'Show the log lines'
           assert server_page.trouble_lines_btn.instate(['!disabled'])
+          called = []
+          real_check_trouble = server_page.check_trouble
+          server_page.check_trouble = lambda: called.append(True)
+          server_page._server_exit_seen(0)
+          assert called == [], 'a healthy stop does not raise the trouble card'
+          server_page._server_exit_seen(1)
+          assert called == [True], 'an error exit reads the newest log'
+          server_page.check_trouble = real_check_trouble
           website = app.pages['website']
           website.set_status('Locked for the test.', 'ok', lock=True)
           assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
@@ -524,7 +532,7 @@ jobs:
           new = backend.update_plugin(folder, '1.21.1', 'P1', 'Example-1.0.jar', ignore)
           assert new == 'Example-1.2.jar', new
           assert downloaded == ['https://cdn/example-1.2.jar'], downloaded
-          assert open(os.path.join(plugins_dir, new)).read() == 'new Example-1.2.jar'
+          assert open(os.path.join(plugins_dir, new)).read() == 'new example-1.2.jar'
           assert open(os.path.join(plugins_dir, 'Example-1.0.jar.old')).read() == 'old example'
           assert not os.path.exists(os.path.join(plugins_dir, 'Example-1.0.jar'))
           assert open(os.path.join(plugins_dir, 'Manual.jar')).read() == 'manual'
@@ -538,7 +546,7 @@ jobs:
           # A plugin that is switched off stays switched off when updated.
           off_new = backend.update_plugin(folder, '1.21.1', 'P2', 'Off-1.0.jar.disabled', ignore)
           assert off_new == 'Off-2.0.jar.disabled', off_new
-          assert open(os.path.join(plugins_dir, off_new)).read() == 'new Off-2.0.jar.disabled'
+          assert open(os.path.join(plugins_dir, off_new)).read() == 'new off-2.0.jar'
           assert open(os.path.join(plugins_dir, 'Off-1.0.jar.disabled.old')).read() == 'old off'
           assert not os.path.exists(os.path.join(plugins_dir, 'Off-1.0.jar.disabled'))
           assert backend._plugin_index(plugins_dir).get(off_new) == 'P2'
@@ -2096,7 +2104,8 @@ jobs:
               state, datetime.datetime(2026, 5, 20, 10, 59, 30)) is True
           assert backend.schedule_announce_due(
               state, datetime.datetime(2026, 5, 20, 11, 0, 0)) is False
-          text = backend.mark_restart_announced(state, now)
+          text = backend.mark_restart_announced(state,
+                                                backend.schedule_next_text(state, now))
           assert text == '2026-05-20T11:00:00', text
           assert backend.read_schedule()['announced'] == '2026-05-20T11:00:00'
           assert backend.schedule_announce_due(
@@ -2164,7 +2173,7 @@ jobs:
           assert backend.schedule_skipped(state, late + datetime.timedelta(minutes=5)) is False
 
           # The desktop message says a skipped restart was skipped, in plain words.
-          title, body = backend.schedule_notice(results)
+          title, body = backend.schedule_notice(ran)
           assert 'Restart the server' in body and 'was skipped' in body, body
           print('scheduled restart ok')
           "
