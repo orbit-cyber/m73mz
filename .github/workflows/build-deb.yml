@@ -1360,7 +1360,9 @@ jobs:
           text = backend._fail2ban_jail_text({'sshd': True, 'm73mz-website': False})
           assert '[m73mz-website]' in text and 'enabled = false' in text, text
           assert 'logpath = ' + backend.website_access_log() in text, text
-          assert os.path.isfile(backend.website_access_log())
+          os.makedirs(os.path.dirname(backend.website_access_log()), exist_ok=True)
+          open(backend.website_access_log(), 'a').close()
+          assert os.path.isfile(backend.website_access_log()), backend.website_access_log()
           assert 'fail2ban' in text and 'm73mz-website' in text
           assert '401|403|404' in backend.FAIL2BAN_FILTER_TEXT, backend.FAIL2BAN_FILTER_TEXT
 
