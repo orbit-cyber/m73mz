@@ -5727,7 +5727,8 @@ def access_page(request):
 
 
 def count_traffic(text, now=None):
-    """Count the logged visits: how many today and this week, and the pages asked for most."""
+    """Count the logged visits: how many today and this week, and the pages asked for most
+    this week (an old visit must not make a page look busy now)."""
     now = now or datetime.datetime.now()
     today = now.date()
     week_start = today - datetime.timedelta(days=today.weekday())
@@ -5744,8 +5745,9 @@ def count_traffic(text, now=None):
         day = when.date()
         if day == today:
             visits_today += 1
-        if week_start <= day <= today:
-            visits_week += 1
+        if not week_start <= day <= today:
+            continue
+        visits_week += 1
         page = access_page(match.group("request"))
         if page:
             pages[page] = pages.get(page, 0) + 1
@@ -5882,11 +5884,12 @@ def website_visit_report(now=None, limit=VISITOR_LIMIT):
         report["today"] += 1
         if visit["status"] in REFUSED_STATUSES:
             report["refused"] += 1
+    newest_first = sorted(visits, key=lambda visit: visit["when"], reverse=True)
     report["visits"] = [{"time": format_time(visit["when"].timestamp()),
                          "address": visit["address"], "page": visit["page"],
                          "status": visit["status"],
                          "answer": visit_answer(visit["status"])}
-                        for visit in list(reversed(visits))[:limit]]
+                        for visit in newest_first[:limit]]
     return report
 
 
@@ -6462,3 +6465,74 @@ def process_metrics(pid, sample_seconds=0.2):
         used = max(0.0, (second - first) / float(ticks_per_second) / elapsed * 100.0)
         cpu_percent = round(used, 1)
     return {"pid": pid, "memory": memory, "cpu_percent": cpu_percent}
+
+
+# ---------------------------------------------------- server tick speed
+
+TICK_TARGET = 20.0
+TICK_SPEED_COMMAND = "tps"
+TICK_COLOR_RE = re.compile(r"\u00a7.")
+TICK_SPEEDS_RE = re.compile(
+    r"(?P<one>\d+(?:\.\d+)?)\s*,\s*(?P<five>\d+(?:\.\d+)?)\s*,\s*(?P<fifteen>\d+(?:\.\d+)?)")
+
+
+def parse_tick_speed(reply):
+    """The 1, 5 and 15 minute TPS averages from Paper's tick report, or None when odd."""
+    text = TICK_COLOR_RE.sub("", str(reply or ""))
+    match = TICK_SPEEDS_RE.search(text)
+    if match is None:
+        return None
+    return {"1m": float(match.group("one")), "5m": float(match.group("five")),
+            "15m": float(match.group("fifteen"))}
+
+
+def tick_speed_words(averages):
+    """The speed in plain words: smooth at 20 ticks a second, a little slow or struggling."""
+    tps = float(averages["1m"])
+    shortfall = max(0.0, TICK_TARGET - tps)
+    if shortfall < 0.05:
+        return "The server is running smoothly (20 ticks a second)."
+    if tps >= 15.0:
+        return (f"The server is a little slow: {tps:.1f} ticks a second, {shortfall:.1f} "
+                "short of 20.")
+    return (f"The server is struggling: {tps:.1f} ticks a second, {shortfall:.1f} short "
+            "of 20.")
+
+
+def describe_tick_averages(averages):
+    """The 1, 5 and 15 minute averages in plain words, for the technical details."""
+    return ("Tick speed over 1 minute: {1m:.1f} ticks a second, over 5 minutes: {5m:.1f}, "
+            "over 15 minutes: {15m:.1f}.".format(**averages))
+
+
+def server_tick_speed(server_folder, emit=None):
+    """Ask Paper for its own tick report over RCON and say how fast the server runs.
+
+    Returns {'available', 'averages', 'text', 'reply', 'reason'}. Nothing here needs a
+    password and nothing runs while the Minecraft server is stopped.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    folder = os.path.expanduser(server_folder or "~")
+    report = {"available": False, "averages": {}, "text": "", "reply": "", "reason": ""}
+    enabled, _port, _password = rcon_settings(folder)
+    if not enabled:
+        report["reason"] = "RCON is switched off in server.properties."
+        report["text"] = "How fast the server runs cannot be shown while RCON is switched off."
+        return report
+    try:
+        reply = rcon_command(folder, TICK_SPEED_COMMAND, timeout=10)
+    except RconError as exc:
+        report["reason"] = str(exc)
+        report["text"] = f"How fast the server runs could not be read: {exc}"
+        return report
+    report["reply"] = reply
+    say(f"The server answered: {reply}")
+    averages = parse_tick_speed(reply)
+    if averages is None:
+        report["reason"] = "The server's answer did not include its tick speeds."
+        report["text"] = "The server answered, but did not say how fast it is running."
+        return report
+    report["available"] = True
+    report["averages"] = averages
+    report["text"] = tick_speed_words(averages)
+    return report
