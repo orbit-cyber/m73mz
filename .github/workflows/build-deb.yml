@@ -2417,7 +2417,7 @@ jobs:
           assert 'Spyware check: Not run since the app was opened.' in text, text
           assert 'm73mz-backup-2026-01-01-100000.tar.gz' in text, text
           empty = backend.security_report_text([], {}, [], now)
-          assert 'Checkup has not been run yet.' in empty, empty
+          assert 'The checkup has not been run yet.' in empty, empty
           assert 'Backups: there are none yet.' in empty, empty
           folder = tempfile.mkdtemp()
           path = backend.save_security_report(results, {}, backups, folder=folder, now=now)
@@ -2662,12 +2662,15 @@ jobs:
           backend.SYSTEMD_USER_DIR = os.path.join(work, 'systemd')
           folder = os.path.join(work, 'mine craft')
 
-          # The unit and timer say how the server starts and restarts.
+          # The unit and timer say how the server starts and restarts, with the memory
+          # the server page has chosen.
           service, timer = backend.server_service_units(folder, '/usr/lib/jvm/java-21/bin/java')
+          flags = ' '.join(backend.server_java_flags())
           assert 'Type=simple' in service, service
           assert 'WorkingDirectory=\"%s\"' % os.path.abspath(folder) in service, service
-          assert ('ExecStart=\"/usr/lib/jvm/java-21/bin/java\" -Xmx2G -Xms1G '
-                  '-jar \"%s/server.jar\" --nogui' % os.path.abspath(folder)) in service, service
+          assert ('ExecStart=\"/usr/lib/jvm/java-21/bin/java\" %s '
+                  '-jar \"%s/server.jar\" --nogui' % (flags, os.path.abspath(folder))) in service, \\
+              service
           assert 'Restart=on-failure' in service and 'RestartSec=' in service, service
           assert 'OnBootSec=' in timer, timer
           assert 'Unit=%s.service' % backend.SERVER_UNIT in timer, timer
