@@ -2581,7 +2581,8 @@ jobs:
           assert traffic['today'] == 3, traffic
           assert traffic['week'] == 4, traffic
           assert traffic['busiest'] == '/index.html', traffic
-          assert traffic['pages'][0] == ('/index.html', 3), traffic['pages']
+          # The busiest pages are counted over this week, so the older visit is in here too.
+          assert traffic['pages'][0] == ('/index.html', 4), traffic['pages']
           assert traffic['pages'][1] == ('/missing', 1), traffic['pages']
           assert len(traffic['pages']) == 2, traffic['pages']
           words = backend.describe_traffic(traffic)
