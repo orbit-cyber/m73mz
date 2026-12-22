@@ -2323,7 +2323,12 @@ jobs:
           ran = backend.run_schedule_now(print, late)
           assert ran['restart']['skipped'] is True, ran['restart']
           assert ran['restart']['detail'] == 'The schedule is switched off.', ran['restart']
-          assert backend.schedule_skipped(state, late + datetime.timedelta(minutes=5)) is False
+          # The skipped run is written down with a new next time, so the same missed
+          # run is not reported again a few minutes later.
+          saved = backend.read_schedule()
+          assert saved['next'] > late.isoformat(timespec='seconds'), saved['next']
+          assert backend.schedule_skipped(saved, late + datetime.timedelta(minutes=5)) is False
+          assert backend.schedule_due(saved, late + datetime.timedelta(minutes=5)) is False
 
           # The desktop message says a skipped restart was skipped, in plain words.
           title, body = backend.schedule_notice(ran)
