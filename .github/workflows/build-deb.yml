@@ -76,6 +76,41 @@ jobs:
           server_page.memory_box.set('2 GB')
           server_page.save_memory()
           assert backend.server_memory() == 2
+          assert server_page.software_btn.cget('text') == 'Update the server software'
+          assert server_page.software_btn.instate(['!disabled'])
+          assert 'server.jar.previous' in server_page.software_var.get()
+          server_page._set_running(True)
+          assert server_page.software_btn.instate(['disabled'])
+          assert 'Stop the Minecraft server first' in server_page.software_var.get()
+          server_page._set_running(False)
+          assert server_page.software_btn.instate(['!disabled'])
+          prompts = []
+          real_askyesno = m73mz.messagebox.askyesno
+          m73mz.messagebox.askyesno = lambda title, text: prompts.append((title, text)) or False
+          try:
+              server_page._software_checked(
+                  {'installed': True, 'version': '1.21.1', 'current_build': 132,
+                   'newest_build': 133, 'newer': True, 'name': 'paper-1.21.1-133.jar',
+                   'url': 'https://cdn/paper-1.21.1-133.jar', 'size': 7}, '/tmp/server')
+          finally:
+              m73mz.messagebox.askyesno = real_askyesno
+          assert prompts[0][0] == 'Update the server software?', prompts
+          assert 'build 132' in prompts[0][1] and 'build 133' in prompts[0][1], prompts
+          assert 'server.jar.previous' in prompts[0][1], prompts
+          server_page._software_checked(
+              {'installed': True, 'version': '1.21.1', 'current_build': 133,
+               'newest_build': 133, 'newer': False, 'name': 'paper-1.21.1-133.jar',
+               'url': '', 'size': 0}, '/tmp/server')
+          assert 'already the newest build' in server_page.status_var.get(), \
+              server_page.status_var.get()
+          server_page._software_updated(
+              {'updated': True, 'jar': '/tmp/server/server.jar',
+               'previous': '/tmp/server/server.jar.previous', 'build': 133,
+               'current_build': 132, 'version': '1.21.1',
+               'name': 'paper-1.21.1-133.jar'})
+          assert 'build 133' in server_page.status_var.get(), server_page.status_var.get()
+          assert 'restart the Minecraft server' in server_page.status_var.get(), \
+              server_page.status_var.get()
           assert server_page.trouble_btn.cget('text') == 'What went wrong?'
           assert server_page.trouble_lines_btn.cget('text') == 'Show the log lines'
           assert server_page.trouble_lines_btn.instate(['disabled'])
@@ -366,8 +401,59 @@ jobs:
               'clearing the search shows every question again'
           app.show_page('home')
           app.update()
+          home = app.pages['home']
+          assert len(home.get_started_rows) == 6, 'the first steps are listed'
+          assert home.get_started_card.winfo_manager(), 'the Get started card shows at first'
+          done = {item['key']: item for item in home.get_started_rows}
+          assert done['virus_list']['tick'].cget('text') in ('✓', '•')
+          real_firewall = backend.firewall_enabled
+          real_backups = backend.list_backups
+          backend.firewall_enabled = lambda: True
+          backend.list_backups = lambda: [{'path': '/tmp/backup.tar.gz'}]
+          saved_findings = dict(app.findings)
+          original_folder = app.server_folder.get()
+          sample = tempfile.mkdtemp()
+          open(os.path.join(sample, 'server.jar'), 'w').write('x')
+          app.findings.update({'virus_list': 1.0, 'virus': 'clean', 'website': 'on'})
+          app.server_folder.set(sample)
+          try:
+              home._update_get_started(True)
+              assert all(item['tick'].cget('text') == '✓' for item in home.get_started_rows), \
+                  'every first step is ticked once it is done'
+              assert home.get_started_all.winfo_manager(), \
+                  'the card shrinks to one line when everything is ticked'
+              assert not home.get_started_card.winfo_manager()
+              app.findings['website'] = 'off'
+              home._update_get_started(True)
+              assert not home.get_started_all.winfo_manager(), \
+                  'the list comes back while a step is not done'
+              assert home.get_started_card.winfo_manager()
+              assert done['website']['tick'].cget('text') == '•'
+              app.pages['antivirus']._update_done(0)
+              app.findings['website'] = 'on'
+              home._update_get_started(True)
+              assert home.get_started_all.winfo_manager()
+              home.hide_get_started()
+              assert not home.get_started_card.winfo_manager(), 'Hide this hides the card'
+              assert not home.get_started_all.winfo_manager()
+          finally:
+              backend.firewall_enabled = real_firewall
+              backend.list_backups = real_backups
+              app.findings.clear()
+              app.findings.update(saved_findings)
+              app.server_folder.set(original_folder)
+          app.update()
+          app.geometry('1040x740+30+40')
+          app.update()
+          saved = {}
+          real_save_window = backend.save_window
+          backend.save_window = lambda width, height, x, y: (
+              saved.update(width=width, height=height, x=x, y=y) or True)
           print('window ok')
           app._on_close()
+          backend.save_window = real_save_window
+          assert saved['width'] == 1040 and saved['height'] == 740, saved
+          assert saved['x'] >= 0 and saved['y'] >= 0, saved
           "
 
       - name: Test the website server
@@ -863,6 +949,107 @@ jobs:
           assert '-Xmx4G' in service and '-Xms2G' in service, service
           assert 'ExecStart=' in service and 'Restart=on-failure' in service, service
           print('server memory ok')
+          PY
+
+      - name: Test updating the server software
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, tempfile, backend
+
+          folder = tempfile.mkdtemp()
+          with open(os.path.join(folder, 'version_history.json'), 'w') as fh:
+              json.dump({'currentVersion': '1.21.1'}, fh)
+          jar = os.path.join(folder, 'server.jar')
+          open(jar, 'w').write('old jar')
+          old_sha = hashlib.sha256(b'old jar').hexdigest()
+          new_sha = hashlib.sha256(b'new jar').hexdigest()
+          builds = [
+              {'id': 133, 'channel': 'STABLE',
+               'downloads': {'server:default': {
+                   'name': 'paper-1.21.1-133.jar', 'checksums': {'sha256': new_sha},
+                   'size': 7, 'url': 'https://cdn/paper-1.21.1-133.jar'}}},
+              {'id': 132, 'channel': 'STABLE',
+               'downloads': {'server:default': {
+                   'name': 'paper-1.21.1-132.jar', 'checksums': {'sha256': old_sha},
+                   'size': 7, 'url': 'https://cdn/paper-1.21.1-132.jar'}}},
+          ]
+          asked = []
+          real_get, real_download = backend._paper_get, backend._download
+
+          def fake_get(url, emit):
+              asked.append(url)
+              return builds
+
+          backend._paper_get = fake_get
+          try:
+              state = backend.server_software_state(folder)
+              assert asked == ['https://fill.papermc.io/v3/projects/paper/versions/1.21.1/builds'], \
+                  asked
+              assert state['installed'] is True and state['version'] == '1.21.1', state
+              assert state['current_build'] == 132, state
+              assert state['newest_build'] == 133, state
+              assert state['newer'] is True, state
+              assert state['name'] == 'paper-1.21.1-133.jar', state
+              assert state['url'] == 'https://cdn/paper-1.21.1-133.jar', state
+              assert state['size'] == 7, state
+
+              # A folder with no server.jar still has to be installed first.
+              empty = tempfile.mkdtemp()
+              missing = backend.server_software_state(empty)
+              assert missing['installed'] is False and missing['newer'] is False, missing
+              try:
+                  backend.update_server_software(empty)
+                  raise AssertionError('expected FileNotFoundError without server.jar')
+              except FileNotFoundError as exc:
+                  assert 'server.jar' in str(exc), exc
+
+              # Without a Minecraft version the jar cannot be compared.
+              unknown = tempfile.mkdtemp()
+              open(os.path.join(unknown, 'server.jar'), 'w').write('x')
+              try:
+                  backend.server_software_state(unknown)
+                  raise AssertionError('expected RuntimeError without a Minecraft version')
+              except RuntimeError as exc:
+                  assert 'Minecraft version' in str(exc), exc
+
+              # Paper having no build at all is said in plain words.
+              backend._paper_get = lambda url, emit: []
+              try:
+                  backend.server_software_state(folder)
+                  raise AssertionError('expected RuntimeError when Paper has no build')
+              except RuntimeError as exc:
+                  assert 'no stable build' in str(exc), exc
+              backend._paper_get = fake_get
+
+              # Updating downloads the newest build, puts it in place and keeps the old jar.
+              downloads = []
+
+              def fake_download(url, destination, emit, progress=None):
+                  downloads.append((url, os.path.basename(destination)))
+                  open(destination, 'w').write('new jar')
+
+              backend._download = fake_download
+              result = backend.update_server_software(folder)
+              assert downloads == [('https://cdn/paper-1.21.1-133.jar',
+                                    '.m73mz-software-update-download')], downloads
+              assert result['updated'] is True, result
+              assert result['build'] == 133 and result['current_build'] == 132, result
+              assert result['version'] == '1.21.1', result
+              assert result['jar'] == jar, result
+              assert result['previous'] == jar + '.previous', result
+              assert open(jar).read() == 'new jar'
+              assert open(jar + '.previous').read() == 'old jar'
+
+              # Once the jar is the newest build there is nothing more to update.
+              state = backend.server_software_state(folder)
+              assert state['current_build'] == 133 and state['newer'] is False, state
+              again = backend.update_server_software(folder)
+              assert again['updated'] is False, again
+              assert open(jar).read() == 'new jar'
+              assert open(jar + '.previous').read() == 'old jar'
+          finally:
+              backend._paper_get, backend._download = real_get, real_download
+          print('server software update ok')
           PY
 
       - name: Test the Minecraft server lookup
@@ -3571,6 +3758,59 @@ jobs:
           finally:
               backend.shutil.which, backend.run = real_which, real_run
           print('source-specific firewall rules ok')
+          PY
+
+      - name: Test remembering the window size and place
+        run: |
+          python3 - <<'PY'
+          import json, os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+
+          # Nothing saved yet: the fitted default, a little smaller than the screen.
+          assert backend.read_window() is None
+          default = backend.default_window(1280, 1024)
+          assert default == {'width': 1160, 'height': 820, 'x': 60, 'y': 68}, default
+          assert backend.start_window(1280, 1024) == default
+          small = backend.default_window(1024, 600)
+          assert small == {'width': 962, 'height': 528, 'x': 31, 'y': 24}, small
+
+          # Saved when the app closes, and opened there next time.
+          assert backend.save_window(1040, 740, 120, 90) is True
+          assert backend.read_window() == {'width': 1040, 'height': 740, 'x': 120, 'y': 90}
+          assert backend.start_window(1280, 1024) == backend.read_window()
+          assert json.load(open(backend.window_config_path())) == {
+              'width': 1040, 'height': 740, 'x': 120, 'y': 90}
+
+          # A spot that no longer fits falls back to the fitted default.
+          assert backend.save_window(1040, 740, 400, 400) is True
+          assert backend.start_window(1280, 1024) == default
+          assert backend.save_window(1400, 900, 0, 0) is True
+          assert backend.start_window(1280, 1024) == default
+          assert backend.save_window(1040, 740, -20, 90) is True
+          assert backend.start_window(1280, 1024) == default
+
+          # A spot still on the screen opens where it was left.
+          assert backend.save_window(1040, 740, 120, 20) is True
+          saved = backend.read_window()
+          assert backend.start_window(1280, 1024) == saved
+          assert backend.start_window(1366, 768) == saved
+          assert backend.start_window(1100, 700) == backend.default_window(1100, 700)
+
+          # Sizes too small or not numbers are not saved.
+          assert backend.save_window(0, 740, 0, 0) is False
+          assert backend.save_window('wide', 740, 0, 0) is False
+          assert backend.read_window()['width'] == 1040
+
+          # A damaged file is ignored instead of stopping the window opening.
+          open(backend.window_config_path(), 'w').write('not json')
+          assert backend.read_window() is None
+          assert backend.start_window(1280, 1024) == default
+          open(backend.window_config_path(), 'w').write(json.dumps(
+              {'width': 'wide', 'height': 740, 'x': 0, 'y': 0}))
+          assert backend.read_window() is None
+          print('window place ok')
           PY
 
       - name: Build package

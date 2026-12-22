@@ -680,8 +680,10 @@ class HomePage(ttk.Frame):
         ttk.Button(actions, text="Refresh", command=self.refresh).grid(row=0, column=2,
                                                                       padx=(10, 0))
 
+        self._build_get_started(page)
+
         tiles = ttk.Frame(page)
-        tiles.grid(row=3, column=0, sticky="nsew", pady=(18, 0))
+        tiles.grid(row=4, column=0, sticky="nsew", pady=(18, 0))
         for column in (0, 1, 2):
             tiles.columnconfigure(column, weight=1, uniform="tile")
         tiles.rowconfigure(0, weight=1)
@@ -713,7 +715,7 @@ class HomePage(ttk.Frame):
             "Open security checkup", "security")
 
         updates = ttk.Frame(page, style="Card.TFrame", padding=18)
-        updates.grid(row=4, column=0, sticky="ew", pady=(0, 4))
+        updates.grid(row=5, column=0, sticky="ew", pady=(0, 4))
         updates.columnconfigure(0, weight=1)
         ttk.Label(updates, text="Updates", style="CardTitle.TLabel").grid(row=0, column=0,
                                                                           sticky="w")
@@ -750,7 +752,7 @@ class HomePage(ttk.Frame):
         self._backing_up = False
         self.backup_card = tk.Frame(page, bg=CARD_BG, highlightthickness=1,
                                     highlightbackground=BORDER)
-        self.backup_card.grid(row=5, column=0, sticky="ew", pady=(12, 4))
+        self.backup_card.grid(row=6, column=0, sticky="ew", pady=(12, 4))
         self.backup_card.columnconfigure(0, weight=1)
         self.backup_title = tk.Label(self.backup_card, text="Backups", font=FONT_BOLD,
                                       bg=CARD_BG, fg=TEXT, anchor="w")
@@ -765,7 +767,7 @@ class HomePage(ttk.Frame):
 
         self.storage = StoragePanel(page, lambda: os.path.expanduser("~"),
                                    "Storage on this computer")
-        self.storage.grid(row=6, column=0, sticky="ew", pady=(12, 0))
+        self.storage.grid(row=7, column=0, sticky="ew", pady=(12, 0))
         self._build_autostart(page)
         self._build_attention(page)
         self._build_minecraft(page)
@@ -804,11 +806,87 @@ class HomePage(ttk.Frame):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         self.pill.configure(text=text, bg=bg, fg=fg)
 
+    GET_STARTED = (
+        ("virus_list", "Update the virus list", "antivirus", "Open virus scan"),
+        ("scan", "Run a virus scan", "antivirus", "Open virus scan"),
+        ("firewall", "Turn the firewall on", "firewall", "Open firewall"),
+        ("website", "Start the website", "website", "Open my website"),
+        ("server", "Install the Minecraft server", "server", "Open Minecraft server"),
+        ("backup", "Make the first backup", "backups", "Open backups"),
+    )
+
+    def _build_get_started(self, page):
+        """The first things a new user should do, ticked off from what the app knows."""
+        self._get_started_hidden = False
+        self.get_started_card = ttk.Frame(page, style="Card.TFrame", padding=18)
+        self.get_started_card.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        self.get_started_card.columnconfigure(0, weight=1)
+        head = ttk.Frame(self.get_started_card, style="CardInner.TFrame")
+        head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(0, weight=1)
+        ttk.Label(head, text="Get started", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Button(head, text="Hide this", command=self.hide_get_started).grid(
+            row=0, column=1, sticky="e")
+
+        self.get_started_rows = []
+        for index, (key, label, page_key, button_text) in enumerate(self.GET_STARTED, 1):
+            row = tk.Frame(self.get_started_card, bg=CARD_BG)
+            row.grid(row=index, column=0, sticky="ew", padx=18,
+                     pady=(10 if index == 1 else 6, 0))
+            row.columnconfigure(1, weight=1)
+            tick = tk.Label(row, text="•", font=FONT_BOLD, bg=CARD_BG, fg=MUTED, width=2)
+            tick.grid(row=0, column=0, sticky="w")
+            ttk.Label(row, text=label, style="Card.TLabel").grid(row=0, column=1, sticky="w",
+                                                                  padx=(6, 10))
+            ttk.Button(row, text=button_text,
+                       command=lambda k=page_key: self.app.show_page(k)).grid(
+                row=0, column=2, sticky="e")
+            self.get_started_rows.append({"key": key, "row": row, "tick": tick})
+
+        self.get_started_all = tk.Label(
+            page, text="The basics are done — every first step is ticked off.", font=FONT,
+            bg=CARD_BG, fg=GREEN, anchor="w", justify="left", padx=18, pady=12,
+            highlightthickness=1, highlightbackground=BORDER)
+        self.get_started_all.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        self.get_started_all.grid_remove()
+
+    def hide_get_started(self):
+        """Hide the Get started card for now."""
+        self._get_started_hidden = True
+        self.get_started_card.grid_remove()
+        self.get_started_all.grid_remove()
+
+    def _update_get_started(self, firewall):
+        """Tick off the first steps the app already knows are done."""
+        folder = os.path.expanduser(self.app.server_folder.get().strip() or "~")
+        done = {
+            "virus_list": bool(self.app.findings.get("virus_list")),
+            "scan": self.app.findings.get("virus") in ("clean", "found"),
+            "firewall": firewall is True,
+            "website": self.app.findings.get("website") == "on",
+            "server": be.server_installed(folder),
+            "backup": bool(be.list_backups()),
+        }
+        for item in self.get_started_rows:
+            if done[item["key"]]:
+                item["tick"].configure(text="✓", fg=GREEN)
+            else:
+                item["tick"].configure(text="•", fg=MUTED)
+        if self._get_started_hidden:
+            return
+        if all(done.values()):
+            self.get_started_card.grid_remove()
+            self.get_started_all.grid()
+        else:
+            self.get_started_all.grid_remove()
+            self.get_started_card.grid()
+
     def _build_autostart(self, page):
         """The setting that opens m73mz by itself when the computer logs in."""
         self._autostart = be.read_autostart()
         card = ttk.Frame(page, style="Card.TFrame", padding=18)
-        card.grid(row=7, column=0, sticky="ew", pady=(12, 4))
+        card.grid(row=8, column=0, sticky="ew", pady=(12, 4))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text="Start m73mz with the computer",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -869,7 +947,7 @@ class HomePage(ttk.Frame):
     def _build_attention(self, page):
         """The one switch that turns desktop messages about things that need attention on or off."""
         card = ttk.Frame(page, style="Card.TFrame", padding=18)
-        card.grid(row=8, column=0, sticky="ew", pady=(12, 4))
+        card.grid(row=9, column=0, sticky="ew", pady=(12, 4))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text="Tell me when something needs attention",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -918,7 +996,7 @@ class HomePage(ttk.Frame):
         self._mc_folder = ""
         self.minecraft_card = tk.Frame(page, bg=CARD_BG, highlightthickness=1,
                                       highlightbackground=BORDER)
-        self.minecraft_card.grid(row=9, column=0, sticky="ew", pady=(12, 4))
+        self.minecraft_card.grid(row=10, column=0, sticky="ew", pady=(12, 4))
         self.minecraft_card.columnconfigure(0, weight=1)
         header = tk.Frame(self.minecraft_card, bg=CARD_BG)
         header.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 0))
@@ -1038,6 +1116,7 @@ class HomePage(ttk.Frame):
 
     def refresh(self):
         fw = be.firewall_enabled()
+        self._update_get_started(fw)
         if fw is True:
             self._set_pill("Protected", "ok")
             self.banner.configure(text="Your firewall is ON")
@@ -2999,6 +3078,7 @@ class AntivirusPage(BasePage):
 
     def _update_done(self, code):
         if code == 0:
+            self.app.findings["virus_list"] = time.time()
             self.set_status("The virus list is up to date.", "ok")
         else:
             self.set_status("The virus list could not be updated. See details below.", "bad")
@@ -4092,6 +4172,8 @@ class MinecraftServerPage(BasePage):
         ("Turn the whitelist off", "whitelist off"),
         ("Keep players' items after they die", "gamerule keepInventory true"),
     )
+    SOFTWARE_HINT = ("(gets the newest build of the same Minecraft version for the jar in use; "
+                     "the old jar is kept as server.jar.previous)")
 
     def __init__(self, master, app):
         super().__init__(master, app, "Minecraft server",
@@ -4356,6 +4438,15 @@ class MinecraftServerPage(BasePage):
                   style="CardMuted.TLabel", wraplength=760, justify="left").grid(
             row=len(be.SERVER_SETTINGS_FIELDS) + 2, column=0, columnspan=2, sticky="w",
             pady=(10, 0))
+
+        update_row = ttk.Frame(self.body)
+        update_row.grid(row=16, column=0, sticky="w", pady=(12, 0))
+        self.software_btn = ttk.Button(update_row, text="Update the server software",
+                                        style="Big.TButton", command=self.check_software)
+        self.software_btn.grid(row=0, column=0)
+        self.software_var = tk.StringVar(value=self.SOFTWARE_HINT)
+        ttk.Label(update_row, textvariable=self.software_var, style="Muted.TLabel",
+                  wraplength=640, justify="left").grid(row=0, column=1, padx=(10, 0))
 
         self._trouble_busy = False
         self._trouble_lines_shown = False
@@ -4979,6 +5070,12 @@ class MinecraftServerPage(BasePage):
             widget.state(["disabled"] if running or busy else ["!disabled"])
         self.install_btn.state(["disabled"] if running or busy else ["!disabled"])
         self.harden_btn.state(["disabled"] if running or busy else ["!disabled"])
+        self.software_btn.state(["disabled"] if running or busy else ["!disabled"])
+        if running or busy:
+            self.software_var.set("Stop the Minecraft server first — its software can only be "
+                                  "updated while it is stopped.")
+        else:
+            self.software_var.set(self.SOFTWARE_HINT)
         self.service_install_btn.state(
             ["!disabled"] if self._service_state == "not installed" and not running and not busy
             else ["disabled"])
@@ -5068,6 +5165,52 @@ class MinecraftServerPage(BasePage):
         if self.winfo_ismapped():
             self.refresh_usage()
         self.after(15000, self._usage_tick)
+
+    def check_software(self):
+        """Ask Paper for the newest build of this server's own Minecraft version."""
+        if self._transitioning or self._server_running():
+            self.set_status("Stop the Minecraft server first — its software can only be updated "
+                            "while it is stopped.", "warn")
+            return
+        folder = self._server_folder()
+        self.run_job(lambda emit: be.server_software_state(folder, None, emit),
+                     [self.software_btn],
+                     "Asking Paper for the newest build of this Minecraft version…",
+                     on_finish=lambda state: self._software_checked(state, folder),
+                     on_error=lambda exc: self.set_status(
+                         f"The server software could not be checked: {exc}", "bad"))
+
+    def _software_checked(self, state, folder):
+        if not state["installed"]:
+            self.set_status("That folder has no server.jar yet. Press “Install the server” first.",
+                            "warn")
+            return
+        version, newest = state["version"], state["newest_build"]
+        current = state["current_build"]
+        if not state["newer"]:
+            self.set_status(f"The server software is already the newest build: build {newest} of "
+                            f"Minecraft {version}.", "ok")
+            return
+        this = f"build {current}" if current is not None else "a jar Paper does not list"
+        if not messagebox.askyesno(
+                "Update the server software?",
+                f"Your server.jar is {this} of Minecraft {version}. The newest build on Paper is "
+                f"build {newest}.\n\nDownload build {newest} ({state['name']}) and put it in "
+                "place? The old jar is kept as server.jar.previous, and the server has to be "
+                "restarted to use the new build."):
+            return
+        self.run_job(lambda emit: be.update_server_software(folder, version, emit),
+                     [self.software_btn],
+                     f"Downloading Paper build {newest} of Minecraft {version}… Please wait.",
+                     on_finish=self._software_updated,
+                     on_error=lambda exc: self.set_status(
+                         f"The server software could not be updated: {exc}", "bad"))
+
+    def _software_updated(self, result):
+        self.set_status(
+            f"The server software is now build {result['build']} of Minecraft "
+            f"{result['version']}. The old jar is kept as {os.path.basename(result['previous'])}; "
+            "restart the Minecraft server to use the new build.", "ok")
 
     def check_trouble(self):
         """Read the newest log file and show in plain words what went wrong."""
@@ -6456,15 +6599,14 @@ class App(tk.Tk):
         super().__init__()
         self.title("m73mz - Easy Computer Care")
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
-        width = min(1160, int(screen_w * 0.94))
-        height = min(820, int(screen_h * 0.88))
-        self.geometry(f"{width}x{height}+{max(0, (screen_w - width) // 2)}+"
-                      f"{max(0, (screen_h - height) // 3)}")
+        window = be.start_window(screen_w, screen_h)
+        width, height = window["width"], window["height"]
+        self.geometry(f"{width}x{height}+{window['x']}+{window['y']}")
         self.minsize(min(1000, width), min(700, height))
         self.configure(bg=BG)
         make_styles(self)
-        self.findings = {"virus": None, "virus_at": None, "spyware": None,
-                         "spyware_at": None, "website": "off"}
+        self.findings = {"virus": None, "virus_at": None, "virus_list": None,
+                         "spyware": None, "spyware_at": None, "website": "off"}
 
         self._folder_save = None
         saved = be.saved_folders()
@@ -6596,9 +6738,18 @@ class App(tk.Tk):
         if self._folder_save is not None:
             self.after_cancel(self._folder_save)
             self._save_folders()
+        self._save_window()
         self.pages["website"].close()
         self.pages["server"].close()
         self.destroy()
+
+    def _save_window(self):
+        """Remember the window's size and place for the next time it opens."""
+        try:
+            be.save_window(self.winfo_width(), self.winfo_height(),
+                           self.winfo_x(), self.winfo_y())
+        except Exception:  # closing the window must not wait on remembering this
+            pass
 
 
 def run_schedule_cli(argv):

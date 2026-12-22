@@ -894,23 +894,27 @@ def paper_versions(emit):
     return versions
 
 
-def _paper_stable_build_url(version, emit, quiet=False):
+def _paper_builds(version, emit=None, quiet=False):
+    """Paper's builds for one Minecraft version, newest first."""
     url = f"{PAPER_API}/versions/{urllib.parse.quote(str(version), safe='')}/builds"
     if quiet:
         request = urllib.request.Request(url, headers={"User-Agent": PAPER_USER_AGENT})
         try:
             with urllib.request.urlopen(request, timeout=25) as response:
-                builds = json.load(response)
+                return json.load(response)
         except Exception:
             return None
-    else:
-        try:
-            builds = _paper_get(url, emit)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise ValueError(
-                    f"Paper does not have a build for Minecraft {version}.") from exc
-            raise RuntimeError(f"Paper's download service answered HTTP {exc.code}.") from exc
+    try:
+        return _paper_get(url, emit if emit is not None else (lambda _line: None))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise ValueError(
+                f"Paper does not have a build for Minecraft {version}.") from exc
+        raise RuntimeError(f"Paper's download service answered HTTP {exc.code}.") from exc
+
+
+def _pick_stable_build(builds):
+    """The newest stable build in Paper's list: {'id', 'download'}, or None when there is none."""
     if not isinstance(builds, list):
         return None
     newest = None
@@ -918,11 +922,18 @@ def _paper_stable_build_url(version, emit, quiet=False):
         download = (build.get("downloads") or {}).get("server:default") or {}
         if not download.get("url"):
             continue
+        entry = {"id": build.get("id"), "download": download}
         if build.get("channel") == "STABLE":
-            return download
+            return entry
         if newest is None:
-            newest = download
+            newest = entry
     return newest
+
+
+def _paper_stable_build_url(version, emit, quiet=False):
+    builds = _paper_builds(version, emit, quiet=quiet)
+    entry = _pick_stable_build(builds)
+    return entry["download"] if entry else None
 
 
 def default_java_major(mc_version):
@@ -6536,3 +6547,160 @@ def server_tick_speed(server_folder, emit=None):
     report["averages"] = averages
     report["text"] = tick_speed_words(averages)
     return report
+
+
+# ------------------------------------------------------ window size and place
+
+WINDOW_FILE = "window.json"
+
+
+def window_config_path():
+    return os.path.join(CONFIG_DIR, WINDOW_FILE)
+
+
+def default_window(screen_width, screen_height):
+    """The fitted default: a little smaller than the screen, with room around it."""
+    width = max(1, min(1160, int(screen_width * 0.94)))
+    height = max(1, min(820, int(screen_height * 0.88)))
+    return {"width": width, "height": height,
+            "x": max(0, (screen_width - width) // 2),
+            "y": max(0, (screen_height - height) // 3)}
+
+
+def read_window():
+    """The saved size and place, or None when nothing usable was saved."""
+    try:
+        with open(window_config_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    saved = {}
+    for key in ("width", "height", "x", "y"):
+        value = data.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        saved[key] = value
+    if saved["width"] < 1 or saved["height"] < 1:
+        return None
+    return saved
+
+
+def save_window(width, height, x, y):
+    """Remember the window's size and place so it opens there next time."""
+    try:
+        data = {"width": int(width), "height": int(height), "x": int(x), "y": int(y)}
+    except (TypeError, ValueError):
+        return False
+    if data["width"] < 1 or data["height"] < 1:
+        return False
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = window_config_path() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(part, window_config_path())
+    return True
+
+
+def window_fits(window, screen_width, screen_height):
+    """True when the size and place lie wholly inside the screen."""
+    return (window["x"] >= 0 and window["y"] >= 0
+            and window["width"] >= 1 and window["height"] >= 1
+            and window["x"] + window["width"] <= screen_width
+            and window["y"] + window["height"] <= screen_height)
+
+
+def start_window(screen_width, screen_height):
+    """Where the window opens: the saved size and place while they still fit."""
+    saved = read_window()
+    if saved is not None and window_fits(saved, screen_width, screen_height):
+        return saved
+    return default_window(screen_width, screen_height)
+
+
+# -------------------------------------------- updating the server software
+
+def server_jar_sha256(path):
+    """The SHA-256 checksum of a file, or None when it cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def server_software_state(server_folder, mc_version=None, emit=None):
+    """Compare the server.jar in use with the newest Paper build of the same Minecraft version.
+
+    Returns {'installed', 'version', 'current_build', 'newest_build', 'newer', 'name', 'url',
+    'size'}.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    folder = os.path.abspath(os.path.expanduser(server_folder or "~"))
+    jar = os.path.join(folder, SERVER_JAR)
+    state = {"installed": False, "version": "", "current_build": None, "newest_build": None,
+             "newer": False, "name": "", "url": "", "size": 0}
+    if not os.path.isfile(jar):
+        return state
+    state["installed"] = True
+    version = mc_version or detect_minecraft_version(folder)
+    if not version:
+        raise RuntimeError("The Minecraft version of that server could not be found. Start the "
+                           "server once so it writes it, then try again.")
+    state["version"] = version
+    builds = _paper_builds(version, say)
+    entry = _pick_stable_build(builds)
+    if entry is None:
+        raise RuntimeError(f"Paper has no stable build for Minecraft {version}.")
+    newest_sha = str((entry["download"].get("checksums") or {}).get("sha256") or "").lower()
+    current_sha = server_jar_sha256(jar)
+    current_build = None
+    if current_sha:
+        for build in builds if isinstance(builds, list) else []:
+            download = (build.get("downloads") or {}).get("server:default") or {}
+            sha = str((download.get("checksums") or {}).get("sha256") or "").lower()
+            if sha and sha == current_sha:
+                current_build = build.get("id")
+                break
+    state["current_build"] = current_build
+    state["newest_build"] = entry["id"]
+    state["newer"] = bool(newest_sha) and current_sha != newest_sha
+    state["name"] = str(entry["download"].get("name") or "")
+    state["url"] = str(entry["download"].get("url") or "")
+    state["size"] = int(entry["download"].get("size") or 0)
+    return state
+
+
+def update_server_software(server_folder, mc_version=None, emit=None, progress=None):
+    """Download the newest Paper build for the jar in use and put it in place.
+
+    The jar in use is kept as server.jar.previous. Returns {'updated', 'jar', 'previous',
+    'build', 'current_build', 'version', 'name'}.
+    """
+    say = emit if emit is not None else (lambda _line: None)
+    state = server_software_state(server_folder, mc_version, say)
+    if not state["installed"]:
+        raise FileNotFoundError(
+            "That folder has no server.jar yet. Press “Install the server” first.")
+    if not state["newer"]:
+        return {"updated": False, "jar": "", "previous": "", "build": state["newest_build"],
+                "current_build": state["current_build"], "version": state["version"],
+                "name": state["name"]}
+    folder = os.path.abspath(os.path.expanduser(server_folder or "~"))
+    jar = os.path.join(folder, SERVER_JAR)
+    previous = jar + ".previous"
+    say(f"Downloading Paper build {state['newest_build']} of Minecraft {state['version']} "
+        f"({state['name']})…")
+    temp = os.path.join(folder, ".m73mz-software-update-download")
+    _download(state["url"], temp, say, progress=progress)
+    os.replace(jar, previous)
+    os.replace(temp, jar)
+    say(f"Paper build {state['newest_build']} is in place as {jar}; the old jar is kept as "
+        f"{previous}. The server has to be restarted to use it.")
+    return {"updated": True, "jar": jar, "previous": previous,
+            "build": state["newest_build"], "current_build": state["current_build"],
+            "version": state["version"], "name": state["name"]}
