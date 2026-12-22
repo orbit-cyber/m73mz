@@ -5191,11 +5191,15 @@ class MinecraftServerPage(BasePage):
             self.set_status(f"The server software is already the newest build: build {newest} of "
                             f"Minecraft {version}.", "ok")
             return
-        this = f"build {current}" if current is not None else "a jar Paper does not list"
+        if current is not None:
+            this = f"build {current} of Minecraft {version}"
+        else:
+            this = f"a jar Paper does not list for Minecraft {version}"
+        name = state["name"] or f"Paper build {newest}"
         if not messagebox.askyesno(
                 "Update the server software?",
-                f"Your server.jar is {this} of Minecraft {version}. The newest build on Paper is "
-                f"build {newest}.\n\nDownload build {newest} ({state['name']}) and put it in "
+                f"Your server.jar is {this}. The newest build on Paper is build {newest} of "
+                f"Minecraft {version}.\n\nDownload build {newest} ({name}) and put it in "
                 "place? The old jar is kept as server.jar.previous, and the server has to be "
                 "restarted to use the new build."):
             return
@@ -5207,6 +5211,10 @@ class MinecraftServerPage(BasePage):
                          f"The server software could not be updated: {exc}", "bad"))
 
     def _software_updated(self, result):
+        if not result.get("updated"):
+            self.set_status(f"The server software is already the newest build: build "
+                            f"{result['build']} of Minecraft {result['version']}.", "ok")
+            return
         self.set_status(
             f"The server software is now build {result['build']} of Minecraft "
             f"{result['version']}. The old jar is kept as {os.path.basename(result['previous'])}; "
