@@ -265,7 +265,7 @@ def open_sharing_link(emit, tunnel, local_address, lines):
 
 
 def open_playit_agent(emit, agent, lines):
-    """Download the official Playit agent if needed, then run it for the Minecraft server."""
+    """Install Playit's package if needed, then attach to its agent for the Minecraft server."""
     be.ensure_playit(emit)
     agent.start(lines.put)
     deadline = time.time() + 2
@@ -4776,7 +4776,8 @@ class MinecraftServerPage(BasePage):
             return
         self._sharing = True
         self._playit_claim_url = ""
-        self.set_status("Starting Playit… The agent downloads the first time you use it.", "info")
+        self.set_status("Starting Playit… The first time, a password window may open to install it.",
+                        "info")
         self._set_playit_controls()
         Job(self, self.log, [self.share_btn, self.unshare_btn, self.copy_link_btn,
                              self.use_playit_address_btn, self.details_btn],
@@ -4805,7 +4806,7 @@ class MinecraftServerPage(BasePage):
         self.set_status(f"Playit could not be started: {exc}", "bad")
 
     def open_playit_website(self):
-        webbrowser.open("https://playit.gg/login/create")
+        webbrowser.open("https://playit.gg/account/tunnels")
 
     def use_playit_address(self):
         try:
@@ -4859,8 +4860,7 @@ class MinecraftServerPage(BasePage):
 
     def close(self):
         self._playit_active = False
-        if self.playit.running:
-            self.playit.stop()
+        self.playit.stop(wait=True)
         if self.server.running:
             self.server.stop()
 
@@ -6180,8 +6180,9 @@ HELP_TOPICS = (
     {
         "question": "My friend cannot join my server",
         "answer": ("Press “Start the server” on the Minecraft server page. For a friend outside "
-                   "your home, press “Start Playit”. The first time, approve the Playit page that "
-                   "opens, then make a Minecraft Java tunnel in Playit's Tunnels page for the "
+                   "your home, press “Start Playit”. The first time, m73mz installs Playit (a "
+                   "password window may open); approve the Playit page that opens, then make a "
+                   "Minecraft Java tunnel in Playit's Tunnels page for the "
                    "server port shown in m73mz. Copy Playit's address into the box on the server "
                    "page and send it to your friend. Keep Playit and the Minecraft server running "
                    "while they play; no router changes or extra program on your friend's computer "

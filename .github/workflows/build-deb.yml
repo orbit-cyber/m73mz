@@ -409,18 +409,109 @@ jobs:
       - name: Test the Playit Minecraft agent
         run: |
           python3 - <<'PY'
-          import os, tempfile, time, backend
+          import base64, os, tempfile, time, backend
 
           folder = tempfile.mkdtemp()
           fake = os.path.join(folder, 'playit')
+          pidfile = os.path.join(folder, 'agent.pid')
           with open(fake, 'w') as fh:
               fh.write('#!/bin/sh\n'
+                       'if [ "$1" = "stop" ]; then\n'
+                       '  echo "The playit service stopped."\n'
+                       '  if [ -f "%s" ]; then kill "$(cat "%s")" 2>/dev/null || true; fi\n'
+                       '  exit 0\n'
+                       'fi\n'
+                       'echo $$ > "%s"\n'
                        'echo "Playit agent ready"\n'
-                       'sleep 30\n')
+                       'trap "exit 0" TERM\n'
+                       'while :; do sleep 1; done\n' % (pidfile, pidfile, pidfile))
           os.chmod(fake, 0o755)
-          backend.PLAYIT_DIR = folder
-          assert backend.playit_path() == fake
-          assert backend.ensure_playit(print) == fake
+
+          # When Playit is missing, m73mz adds its official repository and installs the package.
+          calls = []
+          state = {'path': None}
+
+          class KeyResponse:
+              def __enter__(self):
+                  return self
+
+              def __exit__(self, *_exc):
+                  return False
+
+              def read(self):
+                  key = base64.b64encode(b'playit signing key').decode()
+                  return ('-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n' + key + '\n'
+                          '=abcd\n-----END PGP PUBLIC KEY BLOCK-----\n').encode()
+
+          real_path = backend.playit_path
+          real_urlopen = backend.urllib.request.urlopen
+          real_stream = backend.stream
+
+          def fake_stream(argv, emit, elevated=False):
+              calls.append((argv, elevated))
+              assert open(argv[4], 'rb').read() == b'playit signing key'
+              state['path'] = fake
+              return 0
+
+          backend.playit_path = lambda: state['path']
+          backend.urllib.request.urlopen = lambda request, timeout=0: KeyResponse()
+          backend.stream = fake_stream
+          try:
+              assert backend.ensure_playit(print) == fake
+              assert len(calls) == 1, calls
+              argv, elevated = calls[0]
+              assert elevated is True, calls
+              assert argv[:2] == ['/bin/sh', '-c'], argv
+              assert '/etc/apt/trusted.gpg.d/playit.gpg' in argv[2], argv[2]
+              assert 'https://playit-cloud.github.io/ppa/data ./' in argv[2], argv[2]
+              assert 'install -y playit' in argv[2], argv[2]
+          finally:
+              backend.playit_path = real_path
+              backend.urllib.request.urlopen = real_urlopen
+              backend.stream = real_stream
+
+          # Once installed, the official package's command in /opt/playit is found
+          # even though that folder is not on PATH.
+          real_package, real_find_tool = backend.PLAYIT_PACKAGE, backend.find_tool
+          backend.PLAYIT_PACKAGE = fake
+          backend.find_tool = lambda name: None
+          try:
+              assert backend.playit_path() == fake, backend.playit_path()
+          finally:
+              backend.PLAYIT_PACKAGE, backend.find_tool = real_package, real_find_tool
+
+          # A stopped Playit service is started through the desktop password prompt.
+          started = []
+          real_realpath = backend.os.path.realpath
+          real_find, real_run, real_stream = backend.find_tool, backend.run, backend.stream
+
+          class Result:
+              def __init__(self, code, output=''):
+                  self.returncode, self.stdout = code, output
+
+          def fake_run(argv, elevated=False, timeout=0):
+              if 'is-active' in argv:
+                  return Result(3)
+              if 'show' in argv:
+                  return Result(0, 'loaded\n')
+              raise AssertionError(argv)
+
+          def fake_start_stream(argv, emit, elevated=False):
+              started.append((argv, elevated))
+              return 0
+
+          backend.os.path.realpath = lambda path: '/opt/playit/playit'
+          backend.find_tool = (
+              lambda name: '/usr/bin/systemctl' if name == 'systemctl' else real_find(name))
+          backend.run = fake_run
+          backend.stream = fake_start_stream
+          try:
+              backend._start_playit_service(lambda line: None, '/usr/bin/playit')
+              assert started == [(['/usr/bin/systemctl', 'start', 'playit'], True)], started
+          finally:
+              backend.os.path.realpath = real_realpath
+              backend.find_tool, backend.run, backend.stream = real_find, real_run, real_stream
+
           assert backend.check_playit_address('sample.joinmc.link') == 'sample.joinmc.link'
           assert backend.check_playit_address('sample.ply.gg:25565') == 'sample.ply.gg:25565'
           try:
@@ -429,16 +520,32 @@ jobs:
           except ValueError:
               pass
 
-          lines = []
-          agent = backend.PlayitAgent()
-          agent.start(lines.append)
-          deadline = time.time() + 10
-          while not lines and time.time() < deadline:
-              time.sleep(0.1)
-          assert agent.running and lines == ['Playit agent ready'], (agent.running, lines)
-          agent.stop(lines.append)
-          assert not agent.running
-          assert lines[-1] == 'Playit stopped. Your Minecraft tunnel is offline.'
+          old_path = os.environ.get('PATH', '')
+          os.environ['PATH'] = folder + os.pathsep + old_path
+          try:
+              assert backend.playit_path() == fake
+              assert backend.ensure_playit(print) == fake
+              lines = []
+              agent = backend.PlayitAgent()
+              try:
+                  agent.start(lines.append)
+                  deadline = time.time() + 10
+                  while not lines and time.time() < deadline:
+                      time.sleep(0.1)
+                  assert agent.running and lines == ['Playit agent ready'], (agent.running, lines)
+                  agent.stop(lines.append)
+                  final = 'Playit stopped. Your Minecraft tunnel is offline.'
+                  deadline = time.time() + 10
+                  while time.time() < deadline and (not lines or lines[-1] != final):
+                      time.sleep(0.1)
+                  assert not agent.running
+                  assert 'The playit service stopped.' in lines, lines
+                  assert lines[-1] == final, lines
+              finally:
+                  if agent.running:
+                      agent.stop()
+          finally:
+              os.environ['PATH'] = old_path
           print('Playit Minecraft agent ok')
           PY
 
@@ -1941,7 +2048,7 @@ jobs:
               backend.schedule_next_run(state, now)
           assert 'Monday' in backend.describe_next_run(state, now)
           state.update(weekday=2, time='12:00')
-          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 27, 12, 0)
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 20, 12, 0)
 
           # Nothing ticked means nothing runs.
           state.update(jobs={job: False for job in backend.SCHEDULE_JOB_ORDER})

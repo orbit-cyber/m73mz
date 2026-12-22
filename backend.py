@@ -2408,46 +2408,119 @@ class Tunnel:
 
 # ------------------------------------------------------- Playit for Minecraft
 
-PLAYIT_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "m73mz")
-PLAYIT_ASSETS = {
-    "x86_64": "playit-linux-amd64",
-    "aarch64": "playit-linux-aarch64",
-    "armv7l": "playit-linux-armv7",
-    "i686": "playit-linux-i686",
-}
-PLAYIT_DOWNLOAD = "https://github.com/playit-cloud/playit-agent/releases/latest/download/{}"
 PLAYIT_ADDRESS_RE = re.compile(
     r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)"
     r"(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*"
     r"(?::([0-9]{1,5}))?$")
 PLAYIT_CLAIM_RE = re.compile(r"https://playit\.gg/claim/[0-9a-fA-F]+")
+PLAYIT_KEY_URL = "https://playit-cloud.github.io/ppa/key.gpg"
+PLAYIT_KEY_FILE = "/etc/apt/trusted.gpg.d/playit.gpg"
+PLAYIT_LIST_FILE = "/etc/apt/sources.list.d/playit-cloud.list"
+PLAYIT_REPO_LINE = (
+    f"deb [signed-by={PLAYIT_KEY_FILE}] "
+    "https://playit-cloud.github.io/ppa/data ./")
+PLAYIT_PACKAGE = "/opt/playit/playit"
 
 
 def playit_path():
-    """The Playit agent we downloaded, else one installed on PATH, else None."""
-    downloaded = os.path.join(PLAYIT_DIR, "playit")
-    if os.path.isfile(downloaded) and os.access(downloaded, os.X_OK):
-        return downloaded
-    return shutil.which("playit") or shutil.which("playit-cli")
+    """The Playit command installed from its official Linux package, or None.
+
+    The official package puts its command in /opt/playit, which is not on PATH,
+    so that place is looked in first.
+    """
+    if os.path.isfile(PLAYIT_PACKAGE) and os.access(PLAYIT_PACKAGE, os.X_OK):
+        return PLAYIT_PACKAGE
+    return find_tool("playit") or find_tool("playit-cli")
+
+
+def _playit_keyring(key_data):
+    """The binary key from Playit's published ASCII-armored signing key."""
+    begin = b"-----BEGIN PGP PUBLIC KEY BLOCK-----"
+    if begin not in key_data:
+        return key_data
+    lines = key_data.decode("ascii").splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == begin.decode():
+            start = index + 1
+            break
+    if start is None:
+        return key_data
+    while start < len(lines) and lines[start].strip():
+        start += 1
+    body = []
+    for line in lines[start + 1:]:
+        if line.startswith("-----END PGP PUBLIC KEY BLOCK-----"):
+            break
+        if line.strip() and not line.startswith("="):
+            body.append(line.strip())
+    if not body:
+        raise ValueError("Playit's package-signing key was empty or could not be read.")
+    try:
+        return base64.b64decode("".join(body), validate=True)
+    except ValueError as exc:
+        raise ValueError("Playit's package-signing key could not be read.") from exc
 
 
 def ensure_playit(emit, progress=None):
-    """Download the official Playit Linux agent into the user's data folder if needed."""
+    """Install Playit's official Debian package when the agent is not installed."""
     found = playit_path()
     if found:
         emit(f"Using Playit at {found}")
         return found
-    asset = PLAYIT_ASSETS.get(os.uname().machine)
-    if asset is None:
-        raise RuntimeError("There is no Playit download for this kind of computer. "
-                           "Choose Linux at https://playit.gg/download instead.")
-    os.makedirs(PLAYIT_DIR, exist_ok=True)
-    target = os.path.join(PLAYIT_DIR, "playit")
-    emit("Downloading the Playit agent from its official GitHub releases…")
-    _download(PLAYIT_DOWNLOAD.format(asset), target, emit, progress=progress)
-    os.chmod(target, 0o755)
-    emit(f"Playit is ready at {target}")
-    return target
+    apt_get = _require("apt-get", "apt")
+    emit("Downloading Playit's official package-signing key…")
+    request = urllib.request.Request(PLAYIT_KEY_URL, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        key_data = response.read()
+    keyring = _playit_keyring(key_data)
+    if not keyring:
+        raise RuntimeError("Playit's package-signing key was empty. Check the internet "
+                           "connection and try again.")
+    with tempfile.TemporaryDirectory(prefix="m73mz-playit-") as folder:
+        keyring_path = os.path.join(folder, "playit.gpg")
+        with open(keyring_path, "wb") as fh:
+            fh.write(keyring)
+        script = ('set -e\n'
+                  f'install -m 644 "$1" {shlex.quote(PLAYIT_KEY_FILE)}\n'
+                  f"printf '%s\\n' {shlex.quote(PLAYIT_REPO_LINE)} "
+                  f"> {shlex.quote(PLAYIT_LIST_FILE)}\n"
+                  '"$2" update\n'
+                  'DEBIAN_FRONTEND=noninteractive "$2" install -y playit\n')
+        emit("Installing Playit from its official Debian repository. A password window may open…")
+        code = stream(["/bin/sh", "-c", script, "sh", keyring_path, apt_get], emit, elevated=True)
+        if code != 0:
+            raise RuntimeError("Playit could not be installed. Check the technical details and "
+                               "try again.")
+    found = playit_path()
+    if not found:
+        raise RuntimeError("The Playit package installed, but its command could not be found.")
+    emit(f"Playit is installed at {found}")
+    return found
+
+
+def _start_playit_service(emit, binary):
+    """Start Playit's installed service with the desktop password prompt when it is stopped."""
+    if os.path.realpath(binary) != PLAYIT_PACKAGE:
+        return
+    systemctl = find_tool("systemctl")
+    if not systemctl:
+        return
+    try:
+        state = run([systemctl, "is-active", "--quiet", "playit"], timeout=10)
+        if state.returncode == 0:
+            return
+        load = run([systemctl, "show", "--property=LoadState", "--value", "playit.service"],
+                   timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if (load.stdout or "").strip() != "loaded":
+        return
+    emit("Starting the Playit background service. A password window may open…")
+    code = stream([systemctl, "start", "playit"], emit, elevated=True)
+    if code != 0:
+        raise RuntimeError("The Playit background service could not be started. Check the "
+                           "password window and try again.")
 
 
 def check_playit_address(address):
@@ -2463,10 +2536,12 @@ def check_playit_address(address):
 
 
 class PlayitAgent:
-    """Run Playit's own agent while the Minecraft server is shared from this page."""
+    """Attach to Playit's background service while the Minecraft server is shared."""
 
     def __init__(self):
         self._proc = None
+        self._binary = None
+        self._stop_thread = None
 
     @property
     def running(self):
@@ -2475,9 +2550,14 @@ class PlayitAgent:
     def start(self, on_line):
         if self.running:
             raise RuntimeError("Playit is already running from this page.")
+        if self._stop_thread is not None and self._stop_thread.is_alive():
+            self._stop_thread.join(timeout=25)
+            if self._stop_thread.is_alive():
+                raise RuntimeError("Playit is still stopping. Wait a moment and try again.")
         binary = playit_path()
         if not binary:
-            raise RuntimeError("The Playit agent is not installed yet.")
+            raise RuntimeError("The Playit package is not installed yet.")
+        _start_playit_service(on_line, binary)
         proc = subprocess.Popen(
             [binary, "--stdout"],
             stdin=subprocess.DEVNULL,
@@ -2487,6 +2567,7 @@ class PlayitAgent:
             bufsize=1,
         )
         self._proc = proc
+        self._binary = binary
 
         def pump():
             try:
@@ -2494,18 +2575,52 @@ class PlayitAgent:
                     on_line(line.rstrip("\n"))
             finally:
                 code = proc.wait()
-                on_line(f"[Playit stopped — exit code {code}]")
+                if self._proc is proc:
+                    on_line(f"[Playit stopped — exit code {code}]")
 
         threading.Thread(target=pump, daemon=True).start()
         return proc
 
-    def stop(self, on_line=None):
+    def stop(self, on_line=None, wait=False):
         proc, self._proc = self._proc, None
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            threading.Thread(target=_reap, args=(proc,), daemon=True).start()
-        if on_line is not None:
-            on_line("Playit stopped. Your Minecraft tunnel is offline.")
+        binary, self._binary = self._binary, None
+        if proc is None and binary is None:
+            if wait and self._stop_thread is not None:
+                self._stop_thread.join(timeout=25)
+            return
+
+        def finish():
+            stopped = False
+            if binary:
+                try:
+                    result = subprocess.run([binary, "stop"], capture_output=True, text=True,
+                                            timeout=20)
+                    for text in (result.stdout, result.stderr):
+                        for line in (text or "").splitlines():
+                            if on_line is not None:
+                                on_line(line)
+                    stopped = result.returncode == 0
+                except (OSError, subprocess.SubprocessError) as exc:
+                    if on_line is not None:
+                        on_line(f"Could not stop the Playit service cleanly: {exc}")
+            if proc is not None and proc.poll() is None:
+                if stopped:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.terminate()
+                        _reap(proc)
+                else:
+                    proc.terminate()
+                    _reap(proc)
+            if on_line is not None:
+                on_line("Playit stopped. Your Minecraft tunnel is offline.")
+
+        thread = threading.Thread(target=finish, daemon=True)
+        self._stop_thread = thread
+        thread.start()
+        if wait:
+            thread.join(timeout=25)
 
 
 # -------------------------------------------------- minecraft moderation
