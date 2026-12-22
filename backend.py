@@ -3553,6 +3553,18 @@ def installed_version():
     return APP_VERSION
 
 
+def packaged_copy():
+    """True when this copy came from the .deb, so a newer one can simply replace it."""
+    query = find_tool("dpkg-query")
+    if not query:
+        return False
+    try:
+        proc = run([query, "-W", "-f=${Status}", "m73mz"], timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and "install ok installed" in (proc.stdout or "")
+
+
 def version_numbers(text):
     """The numbers in a version string, so 1.10 is newer than 1.9; 'v1.2.0' becomes (1, 2, 0)."""
     return tuple(int(part) for part in re.findall(r"\d+", str(text or "")))
@@ -3696,6 +3708,153 @@ def download_update(deb_url, deb_name="", emit=None, progress=None):
     _download(deb_url, target, download, progress=progress)
     download(f"Saved {target}")
     return target
+
+
+# --------------------------------------------------- updating by itself
+
+AUTO_UPDATE_FILE = "auto-update.json"
+AUTO_UPDATE_HOURS = 6                  # how often an open window has a look for one
+
+
+def auto_update_file():
+    return os.path.join(CONFIG_DIR, AUTO_UPDATE_FILE)
+
+
+def default_auto_update():
+    return {"enabled": False, "installed": "", "installed_at": 0.0,
+            "error": "", "tried": "", "tried_at": 0.0}
+
+
+def read_auto_update():
+    """Whether m73mz installs new versions by itself, and how the last try went."""
+    state = default_auto_update()
+    try:
+        with open(auto_update_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    state["enabled"] = bool(data.get("enabled"))
+    for key in ("installed", "error", "tried"):
+        if isinstance(data.get(key), str):
+            state[key] = data[key]
+    for key in ("installed_at", "tried_at"):
+        try:
+            state[key] = float(data.get(key) or 0)
+        except (TypeError, ValueError):
+            state[key] = 0.0
+    return state
+
+
+def write_auto_update(state):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = auto_update_file() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(part, auto_update_file())
+
+
+def set_auto_update_enabled(enabled):
+    """Save the switch on the Home page in the app's config folder."""
+    state = read_auto_update()
+    state["enabled"] = bool(enabled)
+    if not state["enabled"]:
+        state["error"] = ""
+        state["tried"] = ""
+    write_auto_update(state)
+    return state
+
+
+def mark_auto_update_tried(version):
+    """Remember the release an automatic attempt was made for, so it is not tried in a loop."""
+    state = read_auto_update()
+    state["tried"] = str(version or "")
+    state["tried_at"] = time.time()
+    write_auto_update(state)
+    return state
+
+
+def record_auto_update(version="", error=""):
+    """Remember how the last automatic attempt went, for the card on the Home page."""
+    state = read_auto_update()
+    if version:
+        state["installed"] = str(version)
+        state["installed_at"] = time.time()
+        state["error"] = ""
+    elif error:
+        state["error"] = str(error)
+    write_auto_update(state)
+    return state
+
+
+def should_auto_update(info, state=None):
+    """True when the switch is on and this release has not just been tried."""
+    state = state or read_auto_update()
+    if not state["enabled"] or not info.get("newer") or not info.get("deb_url"):
+        return False
+    if not packaged_copy():
+        return False
+    latest = str(info.get("latest") or "")
+    if state["tried"] == latest and time.time() - state["tried_at"] < UPDATE_CHECK_SECONDS:
+        return False
+    return True
+
+
+def describe_auto_update(enabled=None, running=None):
+    """What the switch under the Updates card says, in plain words.
+
+    `running` is the version this window started with, so a version installed while the
+    window stays open can be told apart from the one that is actually loaded.
+    """
+    state = read_auto_update()
+    if enabled is None:
+        enabled = state["enabled"]
+    if not enabled:
+        return ("Off. While it is on, m73mz looks for a new version once a day and installs one "
+                "when it appears, after your computer asks for the administrator password.")
+    text = ("On. m73mz looks for a new version once a day and installs one when it appears, "
+            "after your computer asks for the administrator password.")
+    if not packaged_copy():
+        text += (" This copy was not installed from the .deb, so it will not replace itself; "
+                 "open a downloaded file to install it.")
+    if state["installed"]:
+        when = format_time(state["installed_at"]) if state["installed_at"] else ""
+        text += f" Version {state['installed']} was installed"
+        text += f" on {when}." if when else "."
+        if state["installed"] == (installed_version() if running is None else running):
+            text += " This copy is running it."
+        else:
+            text += " Close m73mz and open it again to use it."
+    elif state["error"]:
+        text += f" The last try did not work: {state['error']}"
+    return text
+
+
+def install_update(deb_path, emit=None):
+    """Install a downloaded .deb with the package manager, and return the new version."""
+    say = emit if emit is not None else (lambda _line: None)
+    path = os.path.abspath(str(deb_path or ""))
+    if not os.path.isfile(path):
+        raise RuntimeError("The downloaded file is no longer in the downloads folder. Download "
+                           "the new version again.")
+    if not packaged_copy():
+        raise RuntimeError("This copy of m73mz was not installed from the .deb, so it cannot "
+                           "replace itself. Open the downloaded file to install it.")
+    say(f"Installing {os.path.basename(path)}…")
+    script = ('DEBIAN_FRONTEND=noninteractive apt-get install -y "$1"\n'
+              'if [ $? -ne 0 ]; then\n'
+              '  echo "The package manager said no; trying dpkg instead…"\n'
+              '  DEBIAN_FRONTEND=noninteractive dpkg -i "$1"\n'
+              'fi\n')
+    code = _run_elevated_script(script, (path,), say, timeout=1800)
+    if code != 0:
+        raise RuntimeError("The new version could not be installed. The details say what your "
+                           "computer answered, and the downloaded file is still in your "
+                           "downloads folder.")
+    version = installed_version()
+    say(f"Version {version} is installed. Close m73mz and open it again to use it.")
+    return version
 
 
 def _open_with_desktop(path, what):

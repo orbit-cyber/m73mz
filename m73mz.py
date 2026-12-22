@@ -733,6 +733,19 @@ class HomePage(ttk.Frame):
                                            command=lambda: self.check_updates(force=True))
         self.update_check_btn.grid(row=0, column=1, padx=(10, 0))
 
+        self.auto_update_var = tk.BooleanVar(value=be.read_auto_update()["enabled"])
+        self._started_version = be.installed_version()
+        tk.Frame(updates, bg=BORDER, height=1).grid(row=3, column=0, columnspan=2, sticky="ew",
+                                                    pady=(16, 0))
+        ttk.Checkbutton(updates, text="Install new versions by itself",
+                        variable=self.auto_update_var, style="Card.TCheckbutton",
+                        command=self.save_auto_update).grid(row=4, column=0, columnspan=2,
+                                                            sticky="w", pady=(12, 0))
+        self.auto_update_note = tk.Label(updates, text="", font=FONT_SMALL, bg=CARD_BG, fg=MUTED,
+                                         anchor="w", justify="left", wraplength=780)
+        self.auto_update_note.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._show_auto_update_note()
+
         self._backing_up = False
         self.backup_card = tk.Frame(page, bg=CARD_BG, highlightthickness=1,
                                     highlightbackground=BORDER)
@@ -760,6 +773,7 @@ class HomePage(ttk.Frame):
         self._update_job = None
         self._update_info = None
         self._downloaded = ""
+        self._auto_running = False
 
     def _card(self, parent, row, col, title, description, button_text, page_key):
         card = ttk.Frame(parent, style="Card.TFrame", padding=18)
@@ -1087,6 +1101,7 @@ class HomePage(ttk.Frame):
         self.refresh_backup()
         self.check_updates()
         self._show_attention_note()
+        self._show_auto_update_note()
         self.refresh_minecraft()
 
     def refresh_backup(self):
@@ -1179,6 +1194,8 @@ class HomePage(ttk.Frame):
             self.update_download_btn.state(["!disabled"])
         else:
             self.update_download_btn.grid_remove()
+        if be.should_auto_update(info):
+            self.auto_update_now(info)
 
     def _updates_failed(self, exc):
         self._update_job = None
@@ -1222,6 +1239,81 @@ class HomePage(ttk.Frame):
         self.update_check_btn.state(["!disabled"])
         self.update_download_btn.state(["!disabled"])
         self.update_var.set(f"The new version could not be downloaded: {exc}")
+
+    def save_auto_update(self):
+        """Remember the switch, which says whether a new version installs itself."""
+        try:
+            be.set_auto_update_enabled(bool(self.auto_update_var.get()))
+        except OSError as exc:
+            self._show_auto_update_note(f"The choice could not be saved: {exc}")
+            return
+        self._show_auto_update_note()
+        if self.auto_update_var.get() and self._update_info:
+            info = self._update_info
+            if info.get("newer") and be.should_auto_update(info):
+                self.auto_update_now(info)
+
+    def _show_auto_update_note(self, message=""):
+        text = be.describe_auto_update(bool(self.auto_update_var.get()), self._started_version)
+        if message:
+            text = f"{message} {text}"
+        colour = STATUS_COLORS["bad"][1] if message else MUTED
+        self.auto_update_note.configure(text=text, fg=colour)
+
+    def auto_update_now(self, info):
+        """Download the new release and install it, as the switch on this card asks."""
+        if self._auto_running:
+            return
+        self._auto_running = True
+        try:
+            be.mark_auto_update_tried(info["latest"])
+        except OSError:
+            pass
+        self._set_update_badge("Updating…", "warn")
+        self.update_download_btn.state(["disabled"])
+        self.update_check_btn.state(["disabled"])
+        self.update_var.set(f"Downloading version {info['latest']} and installing it. Your "
+                            "computer will ask for the administrator password.")
+
+        def work(emit):
+            path = be.download_update(info["deb_url"], info["deb_name"], emit)
+            return be.install_update(path, emit)
+
+        Job(self, QuietLog(), [], work, on_finish=self._auto_update_installed,
+            on_error=self._auto_update_failed).start()
+
+    def _auto_update_installed(self, version):
+        self._auto_running = False
+        try:
+            be.record_auto_update(version=version)
+        except OSError:
+            pass
+        self._show_auto_update_note()
+        self.update_check_btn.state(["!disabled"])
+        self.update_download_btn.grid_remove()
+        self._set_update_badge("Updated", "ok")
+        self.update_var.set(f"Version {version} is installed. Close m73mz and open it again to "
+                            "use it.")
+        if be.notifications_available():
+            try:
+                be.send_notification("m73mz is up to date",
+                                     f"Version {version} is installed. Open m73mz again to use it.")
+            except Exception:
+                pass
+
+    def _auto_update_failed(self, exc):
+        self._auto_running = False
+        try:
+            be.record_auto_update(error=str(exc))
+        except OSError:
+            pass
+        self._show_auto_update_note()
+        self.update_check_btn.state(["!disabled"])
+        self.update_download_btn.state(["!disabled"])
+        self._set_update_badge("Update failed", "bad")
+        latest = (self._update_info or {}).get("latest", "")
+        name = f"Version {latest}" if latest else "The new version"
+        self.update_var.set(f"{name} could not be installed: {exc}")
 
     def on_show(self):
         self.refresh()
@@ -6421,6 +6513,7 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(20000, self._schedule_tick)
         self.after(30000, self._attention_tick)
+        self.after(be.AUTO_UPDATE_HOURS * 60 * 60 * 1000, self._auto_update_tick)
         if start_pages:
             self.after(700, lambda: self._start_pages(start_pages))
 
@@ -6445,6 +6538,14 @@ class App(tk.Tk):
             self.pages["home"].check_attention()
         finally:
             self.after(60000, self._attention_tick)
+
+    def _auto_update_tick(self):
+        """Every few hours: install a new version by itself, when that switch is on."""
+        try:
+            if be.read_auto_update()["enabled"]:
+                self.pages["home"].check_updates()
+        finally:
+            self.after(be.AUTO_UPDATE_HOURS * 60 * 60 * 1000, self._auto_update_tick)
 
     def show_page(self, key):
         for k, page in self.pages.items():
