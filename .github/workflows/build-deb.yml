@@ -2581,8 +2581,9 @@ jobs:
           assert traffic['today'] == 3, traffic
           assert traffic['week'] == 4, traffic
           assert traffic['busiest'] == '/index.html', traffic
-          # The busiest pages are counted over this week, so the older visit is in here too.
-          assert traffic['pages'][0] == ('/index.html', 4), traffic['pages']
+          # The busiest pages are counted over the same week as 'week', so the visit from
+          # Monday the 18th is in here too and the one from the week before is not.
+          assert traffic['pages'][0] == ('/index.html', 3), traffic['pages']
           assert traffic['pages'][1] == ('/missing', 1), traffic['pages']
           assert len(traffic['pages']) == 2, traffic['pages']
           words = backend.describe_traffic(traffic)
@@ -3207,6 +3208,62 @@ jobs:
           print('server use ok')
           "
 
+      - name: Test showing how fast the server runs
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          # Paper's answer to the tps command holds the 1, 5 and 15 minute averages.
+          parsed = backend.parse_tick_speed(
+              'TPS from last 1m, 5m, 15m: \u00a7a20.0\u00a7r, 19.5, \u00a7e12.0\u00a7r')
+          assert parsed == {'1m': 20.0, '5m': 19.5, '15m': 12.0}, parsed
+          assert backend.parse_tick_speed('Unknown command') is None
+          assert backend.parse_tick_speed('') is None
+
+          assert backend.tick_speed_words({'1m': 20.0, '5m': 20.0, '15m': 20.0}) == \
+              'The server is running smoothly (20 ticks a second).'
+          slow = backend.tick_speed_words({'1m': 17.5, '5m': 18.0, '15m': 19.0})
+          assert 'a little slow' in slow and '17.5 ticks a second' in slow, slow
+          assert '2.5 short of 20' in slow, slow
+          stuck = backend.tick_speed_words({'1m': 8.0, '5m': 9.0, '15m': 10.0})
+          assert 'struggling' in stuck and '12.0 short of 20' in stuck, stuck
+          assert 'over 5 minutes: 18.0' in backend.describe_tick_averages(
+              {'1m': 17.5, '5m': 18.0, '15m': 19.0})
+
+          folder = tempfile.mkdtemp()
+          with open(os.path.join(folder, 'server.properties'), 'w') as fh:
+              fh.write('enable-rcon=false\n')
+          off = backend.server_tick_speed(folder)
+          assert off['available'] is False and off['averages'] == {}, off
+          assert 'RCON is switched off' in off['text'], off
+
+          # When the server does not answer, that is said plainly too.
+          with open(os.path.join(folder, 'server.properties'), 'w') as fh:
+              fh.write('enable-rcon=true\nrcon.port=1\nrcon.password=secret\n')
+          silent = backend.server_tick_speed(folder)
+          assert silent['available'] is False, silent
+          assert 'could not be read' in silent['text'], silent
+
+          # The tick report is asked over RCON and the averages are read from the answer.
+          asked = []
+          real_command = backend.rcon_command
+
+          def fake_command(server_folder, command, timeout=10):
+              asked.append(command)
+              return 'TPS from last 1m, 5m, 15m: 20.0, 19.5, 19.0'
+
+          backend.rcon_command = fake_command
+          try:
+              report = backend.server_tick_speed(folder)
+          finally:
+              backend.rcon_command = real_command
+          assert asked == ['tps'], asked
+          assert report['available'] is True, report
+          assert report['averages'] == {'1m': 20.0, '5m': 19.5, '15m': 19.0}, report
+          assert report['text'] == 'The server is running smoothly (20 ticks a second).', report
+          print('server speed ok')
+          PY
+
       - name: Test the server use card
         run: |
           xvfb-run -a python3 -c "
@@ -3221,14 +3278,30 @@ jobs:
           assert not page._usage_busy, 'the card finishes its check'
           assert page.usage_badge.cget('text') == 'Stopped', page.usage_badge.cget('text')
           assert 'stopped' in page.usage_var.get(), page.usage_var.get()
-          page._show_usage({'pid': 1, 'memory': 512 * 1024 ** 2, 'cpu_percent': 3.0})
+          assert 'stopped' in page.speed_var.get(), page.speed_var.get()
+          page._show_usage({'metrics': {'pid': 1, 'memory': 512 * 1024 ** 2, 'cpu_percent': 3.0},
+                             'speed': {'available': True,
+                                       'text': 'The server is running smoothly (20 ticks a second).',
+                                       'averages': {'1m': 20.0, '5m': 19.5, '15m': 19.0},
+                                       'reply': '', 'reason': ''}})
           assert page.usage_badge.cget('text') == 'Running', page.usage_badge.cget('text')
           assert 'Memory: 512.0 MB' in page.usage_var.get(), page.usage_var.get()
           assert 'CPU: 3%' in page.usage_var.get(), page.usage_var.get()
-          page._show_usage(RuntimeError('no numbers here'))
+          assert page.speed_var.get() == 'The server is running smoothly (20 ticks a second).', \
+              page.speed_var.get()
+          assert 'over 5 minutes: 19.5' in page.log.text.get('1.0', 'end'), \
+              page.log.text.get('1.0', 'end')
+          page._show_usage({'metrics': RuntimeError('no numbers here'),
+                             'speed': {'available': False, 'averages': {},
+                                       'text': 'How fast the server runs cannot be shown while '
+                                               'RCON is switched off.',
+                                       'reply': '',
+                                       'reason': 'RCON is switched off in server.properties.'}})
           assert page.usage_badge.cget('text') == 'Not available', \
               page.usage_badge.cget('text')
           assert 'not available' in page.usage_var.get(), page.usage_var.get()
+          assert 'RCON is switched off' in page.speed_var.get(), page.speed_var.get()
+          assert 'RCON is switched off' in page.log.text.get('1.0', 'end')
           print('server use card ok')
           app._on_close()
           "

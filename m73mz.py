@@ -743,7 +743,8 @@ class HomePage(ttk.Frame):
                                                             sticky="w", pady=(12, 0))
         self.auto_update_note = tk.Label(updates, text="", font=FONT_SMALL, bg=CARD_BG, fg=MUTED,
                                          anchor="w", justify="left", wraplength=780)
-        self.auto_update_note.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.auto_update_note.grid(row=5, column=0, columnspan=2, sticky="w", padx=(24, 0),
+                                   pady=(6, 0))
         self._show_auto_update_note()
 
         self._backing_up = False
@@ -4167,9 +4168,13 @@ class MinecraftServerPage(BasePage):
         ttk.Label(usage_card, textvariable=self.usage_var, style="Card.TLabel",
                   wraplength=760, justify="left").grid(row=1, column=0, sticky="w",
                                                         pady=(6, 0))
+        self.speed_var = tk.StringVar(value="")
+        ttk.Label(usage_card, textvariable=self.speed_var, style="Card.TLabel",
+                  wraplength=760, justify="left").grid(row=2, column=0, sticky="w",
+                                                        pady=(4, 0))
 
         memory_row = ttk.Frame(usage_card, style="CardInner.TFrame")
-        memory_row.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        memory_row.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(memory_row, text="Memory the server may use:", style="Card.TLabel").grid(
             row=0, column=0, sticky="w")
         self.memory_var = tk.StringVar(value=f"{be.server_memory()} GB")
@@ -4186,7 +4191,7 @@ class MinecraftServerPage(BasePage):
             usage_card, textvariable=self.memory_warning_var, font=FONT_SMALL,
             bg=STATUS_COLORS["warn"][0], fg=AMBER, anchor="w", justify="left",
             padx=12, pady=6, wraplength=740)
-        self.memory_warning.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.memory_warning.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         self.memory_warning.grid_remove()
         self._refresh_memory()
 
@@ -4992,12 +4997,13 @@ class MinecraftServerPage(BasePage):
             home.refresh_minecraft()
 
     def refresh_usage(self):
-        """Read the server process's memory and CPU use now, without freezing the window."""
+        """Read the server's memory, CPU use and speed now, without freezing the window."""
         if self._usage_busy:
             return
         self._usage_busy = True
         self.usage_refresh_btn.state(["disabled"])
         self._set_usage_badge("Checking…", "info")
+        folder = self._server_folder()
 
         def work(_emit):
             if self.server.running:
@@ -5006,12 +5012,15 @@ class MinecraftServerPage(BasePage):
                 pid = be.server_service_pid()
             else:
                 return None
+            report = {"metrics": None, "speed": be.server_tick_speed(folder)}
             if pid is None:
-                return RuntimeError("the Minecraft server process could not be found")
+                report["metrics"] = RuntimeError("the Minecraft server process could not be found")
+                return report
             try:
-                return be.process_metrics(pid)
+                report["metrics"] = be.process_metrics(pid)
             except RuntimeError as exc:
-                return exc
+                report["metrics"] = exc
+            return report
 
         Job(self, QuietLog(), [self.usage_refresh_btn], work,
             on_finish=self._show_usage, on_error=self._usage_failed).start()
@@ -5020,27 +5029,39 @@ class MinecraftServerPage(BasePage):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         self.usage_badge.configure(text=text, bg=bg, fg=fg)
 
-    def _show_usage(self, result):
+    def _show_usage(self, report):
         self._usage_busy = False
         self.usage_refresh_btn.state(["!disabled"])
-        if result is None:
+        if report is None:
             self._set_usage_badge("Stopped", "info")
             self.usage_var.set("The Minecraft server is stopped, so there is no memory or "
                                "CPU use to show.")
+            self.speed_var.set("The Minecraft server is stopped, so its speed cannot be shown.")
             return
+        result = report["metrics"]
         if isinstance(result, Exception):
             self._set_usage_badge("Not available", "warn")
             self.usage_var.set(f"Memory and CPU use are not available: {result}.")
-            return
-        self._set_usage_badge("Running", "ok")
-        cpu = ("—" if result["cpu_percent"] is None else f"{result['cpu_percent']:.0f}%")
-        self.usage_var.set(f"Memory: {be.format_size(result['memory'])}, CPU: {cpu}.")
+        else:
+            self._set_usage_badge("Running", "ok")
+            cpu = ("—" if result["cpu_percent"] is None else f"{result['cpu_percent']:.0f}%")
+            self.usage_var.set(f"Memory: {be.format_size(result['memory'])}, CPU: {cpu}.")
+        self._show_speed(report["speed"])
+
+    def _show_speed(self, speed):
+        """Say how fast the server runs; the minute averages go under the details."""
+        self.speed_var.set(speed["text"])
+        if speed["available"]:
+            self.log.append(be.describe_tick_averages(speed["averages"]))
+        elif speed.get("reason"):
+            self.log.append(f"Tick speed: {speed['reason']}")
 
     def _usage_failed(self, exc):
         self._usage_busy = False
         self.usage_refresh_btn.state(["!disabled"])
         self._set_usage_badge("Not available", "warn")
         self.usage_var.set(f"Memory and CPU use are not available: {exc}.")
+        self.speed_var.set("How fast the server runs is not available.")
 
     def _usage_tick(self):
         """Every 15 seconds, while this page is open, read the server's use again."""
