@@ -3461,7 +3461,7 @@ jobs:
           page._service_state = 'stopped'
           page._set_running(False)
           page.send_shortcut('Make it day')
-          assert not sent and 'start the Minecraft server first' in page.status_var.get().lower(), \
+          assert not sent and 'start the minecraft server first' in page.status_var.get().lower(), \
               page.status_var.get()
 
           class RunningProcess:
