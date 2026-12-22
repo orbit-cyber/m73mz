@@ -2852,13 +2852,16 @@ jobs:
           now = datetime.datetime(2026, 5, 21, 11, 0, 0)
           report = backend.website_visitors(now)
           assert report['available'] is True, report
-          assert [v['address'] for v in report['visits']] == ['192.168.1.5', '192.168.1.7'], report
+          # Every visit is listed, newest first, including yesterday's older one.
+          assert [v['address'] for v in report['visits']] == [
+              '192.168.1.5', '192.168.1.7', '192.168.1.5'], report
           assert report['visits'][0]['page'] == '/about.html', report['visits'][0]
           assert report['visits'][0]['status'] == 200, report['visits'][0]
           assert report['visits'][0]['time'], report['visits'][0]
           assert report['visits'][1]['page'] == '/missing', report['visits'][1]
           assert report['visits'][1]['status'] == 404, report['visits'][1]
-          assert report['today'] == [{'address': '192.168.1.5', 'count': 2},
+          # The count beside each address is for today only, so the older visit is not in it.
+          assert report['today'] == [{'address': '192.168.1.5', 'count': 1},
                                      {'address': '192.168.1.7', 'count': 1}], report['today']
           open(path, 'w').write('')
           empty = backend.website_visitors(now)
