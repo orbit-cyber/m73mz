@@ -171,6 +171,19 @@ jobs:
                                  'deb_url': '', 'deb_name': '', 'newer': False,
                                  'checked_at': 0.0, 'from_cache': True})
           assert home.update_download_btn.instate(['disabled']), 'nothing to download when up to date'
+          assert home.auto_update_var.get() is False, 'installing by itself starts off'
+          assert home.auto_update_note.cget('text').startswith('Off.'), \
+              home.auto_update_note.cget('text')
+          home.auto_update_var.set(True)
+          home.save_auto_update()
+          assert backend.read_auto_update()['enabled'] is True, 'the switch is kept'
+          assert home.auto_update_note.cget('text').startswith('On.'), \
+              home.auto_update_note.cget('text')
+          home.auto_update_var.set(False)
+          home.save_auto_update()
+          assert backend.read_auto_update()['enabled'] is False
+          assert home.auto_update_note.cget('text').startswith('Off.'), \
+              home.auto_update_note.cget('text')
           for page, panel in (('home', home.storage), ('website', website.storage),
                               ('server', app.pages['server'].storage)):
               report = backend.storage_report(tempfile.gettempdir())
@@ -1312,6 +1325,96 @@ jobs:
           print('update check ok')
           PY
 
+      - name: Test updating by itself
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, time, backend
+
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+          backend.installed_version = lambda: '1.0.0'
+
+          info = {'current': '1.0.0', 'latest': '1.2.0', 'deb_url': 'https://example.test/a.deb',
+                  'deb_name': 'm73mz_1.2.0_all.deb', 'newer': True}
+
+          # Off to begin with, so nothing installs itself until the switch is turned on.
+          assert backend.read_auto_update()['enabled'] is False
+          assert backend.should_auto_update(info) is False
+          assert backend.describe_auto_update().startswith('Off.'), backend.describe_auto_update()
+          backend.set_auto_update_enabled(True)
+          assert backend.read_auto_update()['enabled'] is True
+          assert backend.describe_auto_update().startswith('On.'), backend.describe_auto_update()
+
+          real_packaged, real_script = backend.packaged_copy, backend._run_elevated_script
+          backend.packaged_copy = lambda: False
+          try:
+              assert backend.should_auto_update(info) is False, 'a folder copy never replaces itself'
+              assert 'not installed from the .deb' in backend.describe_auto_update(), \
+                  backend.describe_auto_update()
+          finally:
+              backend.packaged_copy = real_packaged
+
+          backend.packaged_copy = lambda: True
+          try:
+              assert backend.should_auto_update(info) is True
+              assert backend.should_auto_update(dict(info, newer=False)) is False
+              assert backend.should_auto_update(dict(info, deb_url='')) is False
+
+              # A release that has just been tried is left alone for a day.
+              backend.mark_auto_update_tried('1.2.0')
+              assert backend.should_auto_update(info) is False
+              state = backend.read_auto_update()
+              state['tried_at'] = time.time() - backend.UPDATE_CHECK_SECONDS - 60
+              backend.write_auto_update(state)
+              assert backend.should_auto_update(info) is True
+
+              # Installing goes through the package manager and reports the new version.
+              deb = os.path.join(folder, 'm73mz_1.2.0_all.deb')
+              open(deb, 'w').write('package')
+              ran = []
+
+              def fake_script(script, args=(), emit=None, timeout=300):
+                  ran.append((script, args))
+                  (emit or (lambda _line: None))('installed')
+                  return 0
+
+              real_installed = backend.installed_version
+              backend._run_elevated_script = fake_script
+              backend.installed_version = lambda: '1.2.0'
+              try:
+                  assert backend.install_update(deb, print) == '1.2.0'
+                  assert ran and ran[0][1] == (deb,), ran
+                  assert 'apt-get install -y' in ran[0][0], ran[0][0]
+                  assert 'dpkg -i' in ran[0][0], ran[0][0]
+                  backend.record_auto_update(version='1.2.0')
+                  state = backend.read_auto_update()
+                  assert state['installed'] == '1.2.0' and state['error'] == '', state
+                  assert 'This copy is running it' in backend.describe_auto_update(), \
+                      backend.describe_auto_update()
+
+                  # A refusal by the package manager is said in plain words.
+                  backend._run_elevated_script = (
+                      lambda script, args=(), emit=None, timeout=300: 100)
+                  try:
+                      backend.install_update(deb)
+                      raise AssertionError('expected an error when the install fails')
+                  except RuntimeError as exc:
+                      assert 'could not be installed' in str(exc), exc
+                  backend.record_auto_update(error='the password was refused')
+                  assert 'the password was refused' in backend.describe_auto_update(), \
+                      backend.describe_auto_update()
+                  backend.set_auto_update_enabled(False)
+                  state = backend.read_auto_update()
+                  assert state['enabled'] is False and state['error'] == '', state
+                  assert backend.should_auto_update(info) is False, 'off means nothing installs'
+              finally:
+                  backend._run_elevated_script = real_script
+                  backend.installed_version = real_installed
+          finally:
+              backend.packaged_copy = real_packaged
+          print('updating by itself ok')
+          PY
+
       - name: Test the hosting firewall preset
         run: |
           python3 -c "
@@ -2407,8 +2510,8 @@ jobs:
           backups = [{'name': 'm73mz-backup-2026-01-01-100000.tar.gz',
                       'created': '2026-01-01 10:00', 'size_text': '2 MB'}]
           now = 1767225600
-          text = backend.security_report_text(
-              results, {'virus': 'clean', 'virus_at': now, 'spyware': None}, backups, now)
+          findings = {'virus': 'clean', 'virus_at': now, 'spyware': None}
+          text = backend.security_report_text(results, findings, backups, now)
           assert 'Score: 50 / 100' in text, text
           assert 'Date: ' in text, text
           assert '[Pass] Firewall: The firewall is on.' in text, text
@@ -2420,10 +2523,10 @@ jobs:
           assert 'The checkup has not been run yet.' in empty, empty
           assert 'Backups: there are none yet.' in empty, empty
           folder = tempfile.mkdtemp()
-          path = backend.save_security_report(results, {}, backups, folder=folder, now=now)
+          path = backend.save_security_report(results, findings, backups, folder=folder, now=now)
           assert path.startswith(folder) and os.path.basename(path).startswith('m73mz-report-'), path
           assert open(path, encoding='utf-8').read() == text
-          again = backend.save_security_report(results, {}, backups, folder=folder, now=now)
+          again = backend.save_security_report(results, findings, backups, folder=folder, now=now)
           assert again != path, again
           print('helper report ok')
           "
