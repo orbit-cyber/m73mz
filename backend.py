@@ -3811,12 +3811,12 @@ def describe_auto_update(enabled=None, running=None):
     if enabled is None:
         enabled = state["enabled"]
     if not enabled:
-        return ("Off. While it is on, m73mz looks for a new version once a day and installs one "
-                "when it appears, after your computer asks for the administrator password.")
-    text = ("On. m73mz looks for a new version once a day and installs one when it appears, "
-            "after your computer asks for the administrator password.")
+        return ("Off. m73mz then only tells you when a new version is ready, and you install it "
+                "yourself when it suits you.")
+    text = ("On. A new version is downloaded and installed as soon as it appears, after your "
+            "computer asks for the password. It is used the next time m73mz opens.")
     if not packaged_copy():
-        text += (" This copy was not installed from the .deb, so it will not replace itself; "
+        text += (" This copy was not installed from the .deb, so it does not replace itself; "
                  "open a downloaded file to install it.")
     if state["installed"]:
         when = format_time(state["installed_at"]) if state["installed_at"] else ""
@@ -3826,7 +3826,7 @@ def describe_auto_update(enabled=None, running=None):
             text += " This copy is running it."
         else:
             text += " Close m73mz and open it again to use it."
-    elif state["error"]:
+    if state["error"]:
         text += f" The last try did not work: {state['error']}"
     return text
 
