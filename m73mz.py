@@ -277,18 +277,63 @@ def open_playit_agent(emit, agent, lines):
     return True
 
 
+MINECRAFT_LINKS = (("server", "Server"), ("minecraft", "Plugins"),
+                   ("players", "Players"), ("moderation", "Moderation"))
+
+
+class PageLinks(tk.Frame):
+    """A short row of links to the pages of one group, with the page you are on marked."""
+
+    def __init__(self, master, entries, current, command):
+        super().__init__(master, bg=BG)
+        self.command = command
+        self.current = current
+        self.links = {}
+        for key, label in entries:
+            link = tk.Label(self, text=label, font=FONT_SMALL, bg=BG, fg=BLUE, cursor="hand2",
+                            padx=10, pady=3)
+            link.pack(side="left", padx=(0, 4))
+            link.bind("<Button-1>", lambda _event, k=key: self.command(k))
+            link.bind("<Enter>", lambda _event, k=key: self._hover(k, True))
+            link.bind("<Leave>", lambda _event, k=key: self._hover(k, False))
+            self.links[key] = link
+        self.set_active(current)
+
+    def _hover(self, key, over):
+        if key == self.current:
+            return
+        self.links[key].configure(fg=TEXT if over else BLUE)
+
+    def set_active(self, key):
+        """Mark the page the user is on, so the row says where they are."""
+        self.current = key
+        for link_key, link in self.links.items():
+            if link_key == key:
+                link.configure(bg=BLUE, fg="#ffffff")
+            else:
+                link.configure(bg=BG, fg=BLUE)
+
+
 class BasePage(ttk.Frame):
     """A page with a heading, a status line, and the command log hidden behind a button."""
 
-    def __init__(self, master, app, title, subtitle):
+    def __init__(self, master, app, title, subtitle, links=None):
         super().__init__(master, padding=(34, 26, 34, 22))
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(5, weight=1)
 
         ttk.Label(self, text=title, style="Heading.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(self, text=subtitle, style="Sub.TLabel", wraplength=820,
-                  justify="left").grid(row=1, column=0, sticky="w", pady=(6, 18))
+        heading = ttk.Frame(self)
+        heading.grid(row=1, column=0, sticky="w", pady=(6, 18))
+        ttk.Label(heading, text=subtitle, style="Sub.TLabel", wraplength=820,
+                  justify="left").pack(anchor="w")
+        self.page_links = None
+        if links is not None:
+            current, entries = links
+            self.page_links = PageLinks(heading, entries, current,
+                                        lambda key: self.app.show_page(key))
+            self.page_links.pack(anchor="w", pady=(10, 0))
 
         self.body = ttk.Frame(self)
         self.body.grid(row=2, column=0, sticky="ew")
@@ -3524,7 +3569,8 @@ class MinecraftPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Minecraft plugins",
                          "Find plugins for your Minecraft server, add them with one click, "
-                         "and switch them on or off.")
+                         "and switch them on or off.",
+                         links=("minecraft", MINECRAFT_LINKS))
         self._browser_files = []  # the Modrinth search results shown in the list
         self._installed_rows = []
         self._changed = set()  # plugin filenames changed here that need a server restart
@@ -3929,7 +3975,8 @@ class PlayersPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Players",
                          "See who is on your Minecraft server, who is allowed to join, and "
-                         "change a player. Changes go to the running server over RCON.")
+                         "change a player. Changes go to the running server over RCON.",
+                         links=("players", MINECRAFT_LINKS))
         self._refreshing = False
         self._busy = False
         self._buttons = []
@@ -4178,7 +4225,8 @@ class MinecraftServerPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Minecraft server",
                          "Install and run a Paper Minecraft server. Friends on the same "
-                         "network can join with the address shown below.")
+                         "network can join with the address shown below.",
+                         links=("server", MINECRAFT_LINKS))
         self.server = be.MinecraftServer()
         self.playit = be.PlayitAgent()
         self._lines = queue.Queue()
@@ -5341,7 +5389,8 @@ class ModerationPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Moderation",
                          "See who is banned or muted, kick, ban or mute a player, announce "
-                         "something to everyone playing, and read what was done from this app.")
+                         "something to everyone playing, and read what was done from this app.",
+                         links=("moderation", MINECRAFT_LINKS))
         self._rows = []
         self._busy = False
 
@@ -6712,10 +6761,12 @@ class App(tk.Tk):
             self.after(60000, self._attention_tick)
 
     def _auto_update_tick(self):
-        """Every few hours: install a new version by itself, when that switch is on."""
+        """Every few hours: ask GitHub again and install a new version by itself, when that
+        switch is on. The answer of the day-old cache is not enough here: a release that came
+        out since then has to be seen."""
         try:
             if be.read_auto_update()["enabled"]:
-                self.pages["home"].check_updates()
+                self.pages["home"].check_updates(force=True)
         finally:
             self.after(be.AUTO_UPDATE_HOURS * 60 * 60 * 1000, self._auto_update_tick)
 

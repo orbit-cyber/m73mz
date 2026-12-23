@@ -463,6 +463,30 @@ jobs:
               app.findings.clear()
               app.findings.update(saved_findings)
               app.server_folder.set(original_folder)
+          for key in ('server', 'minecraft', 'players', 'moderation'):
+              links = app.pages[key].page_links
+              assert links is not None, key + ' carries a row of Minecraft page links'
+              assert list(links.links) == ['server', 'minecraft', 'players', 'moderation']
+              assert [link.cget('text') for link in links.links.values()] == \
+                  ['Server', 'Plugins', 'Players', 'Moderation']
+              assert links.current == key, (key, links.current)
+              assert links.links[key].cget('bg') == m73mz.BLUE, key
+              assert links.links[key].cget('fg') == '#ffffff', key
+              assert all(link.cget('bg') == m73mz.BG
+                         for k, link in links.links.items() if k != key), key
+          assert getattr(app.pages['home'], 'page_links', None) is None, \
+              'only the Minecraft pages carry the row'
+          server_page.page_links.command('moderation')
+          app.update()
+          assert app.pages['moderation'].winfo_ismapped(), 'a link opens its page'
+          app.show_page('server')
+          app.update()
+          assert server_page.page_links.links['players'].bind('<Button-1>'), \
+              'each link answers a click'
+          server_page.page_links.links['players'].event_generate('<Button-1>')
+          app.update()
+          assert app.pages['players'].winfo_ismapped(), 'clicking a link opens its page'
+          app.show_page('home')
           app.update()
           app.geometry('1040x740+30+40')
           app.update()
@@ -1650,6 +1674,51 @@ jobs:
           finally:
               backend.packaged_copy = real_packaged
           print('updating by itself ok')
+          PY
+
+      - name: Test updating from the real release
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.downloads_folder = lambda: work
+
+          # The newest release on GitHub, read exactly the way the app reads it.
+          try:
+              info = backend.check_for_update(print, force=True)
+          except RuntimeError as exc:
+              if '403' in str(exc) or 'rate limit' in str(exc).lower():
+                  print('GitHub did not answer (rate limit), so the live release was not checked')
+                  raise SystemExit(0)
+              raise
+          assert info['latest'], info
+          assert info['page'].startswith('https://github.com/orbit-cyber/m73mz/releases/tag/'), info
+          assert info['deb_url'].startswith(
+              'https://github.com/orbit-cyber/m73mz/releases/download/'), info
+          assert info['deb_name'].endswith('_all.deb'), info
+          assert backend.release_date(info['date']), info
+
+          # The installer it names really downloads, and is a Debian package.
+          path = backend.download_update(info['deb_url'], info['deb_name'], print)
+          assert os.path.basename(path) == info['deb_name'], path
+          with open(path, 'rb') as fh:
+              assert fh.read(8) == b'!<arch>\n', 'the download is not a Debian package'
+          assert 20000 < os.path.getsize(path) < 50000000, os.path.getsize(path)
+
+          # With the switch on and a newer release, the app installs it by itself.
+          state = backend.read_auto_update()
+          state.update({'enabled': True, 'tried': '', 'tried_at': 0.0})
+          backend.write_auto_update(state)
+          real_packaged = backend.packaged_copy
+          backend.packaged_copy = lambda: True
+          try:
+              assert backend.should_auto_update(dict(info, newer=True)) is True
+              assert backend.should_auto_update(dict(info, newer=False)) is False
+          finally:
+              backend.packaged_copy = real_packaged
+          print('real release update ok')
           PY
 
       - name: Test the hosting firewall preset
@@ -3863,6 +3932,9 @@ jobs:
           print('window place ok')
           PY
 
+      - name: Work out the version
+        run: echo "M73MZ_VERSION=1.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
       - name: Build package
         run: sh build-deb.sh
 
@@ -3876,7 +3948,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=$(sed -n 's/^VERSION=//p' build-deb.sh)
+          version="${M73MZ_VERSION:-1.0.0}"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag is already published."

@@ -3545,7 +3545,7 @@ def integrity_changes(folders, emit=None):
 
 # --------------------------------------------------------- app updates
 
-APP_VERSION = "1.0.0"           # keep in step with VERSION in build-deb.sh
+APP_VERSION = "1.0.0"           # for a copy run from source; build-deb.sh stamps its own
 GITHUB_REPO = "orbit-cyber/m73mz"
 RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"

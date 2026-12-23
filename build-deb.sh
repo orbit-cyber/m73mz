@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION=1.0.0
+VERSION=${M73MZ_VERSION:-1.0.0}
 NAME=m73mz_${VERSION}_all
 ROOT="dist/$NAME"
 
@@ -11,6 +11,7 @@ rm -rf "$ROOT"
 install -d "$ROOT/DEBIAN" "$ROOT/opt/m73mz" "$ROOT/usr/bin" "$ROOT/usr/share/applications" "$ROOT/usr/share/doc/m73mz"
 
 install -m 0644 m73mz.py backend.py "$ROOT/opt/m73mz/"
+sed -i "s/^APP_VERSION = \"[^\"]*\"/APP_VERSION = \"${VERSION}\"/" "$ROOT/opt/m73mz/backend.py"
 install -m 0755 packaging/m73mz.sh "$ROOT/usr/bin/m73mz"
 install -m 0644 packaging/m73mz.desktop "$ROOT/usr/share/applications/m73mz.desktop"
 install -m 0644 README.md "$ROOT/usr/share/doc/m73mz/README.md"
