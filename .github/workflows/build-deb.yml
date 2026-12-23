@@ -1819,6 +1819,7 @@ jobs:
           def tagged_release(emit=None, etag=''):
               tags.append(etag)
               if etag == 'W/"v1.2.0"':
+                  (emit or (lambda _line: None))('The newest release has not changed.')
                   return None
               return {'version': '1.2.0', 'date': '2026-12-20T10:11:12Z',
                       'page': 'https://github.com/orbit-cyber/m73mz/releases/tag/v1.2.0',
