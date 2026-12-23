@@ -12,10 +12,12 @@ import gzip
 import getpass
 import hashlib
 import hmac
+import html.parser
 import io
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import secrets
 import shlex

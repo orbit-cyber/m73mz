@@ -166,6 +166,9 @@ jobs:
           website.set_status('Locked for the test.', 'ok', lock=True)
           assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
           assert website.lock_var.get(), 'the lock down card describes the site'
+          assert website.files.tree.heading('name', 'text') == 'Name'
+          assert website.files.open_btn.cget('text') == 'Open or edit'
+          assert website.files.open_btn.instate(['disabled']), 'nothing is picked in the files list'
           security = app.pages['security']
           assert security.integrity_var.get(), 'the file integrity card explains itself'
           security._show_results([{'key': 'firewall', 'title': 'Firewall', 'status': 'pass',
@@ -1950,8 +1953,16 @@ jobs:
               raise AssertionError('directory listings should be turned off')
           except urllib.error.HTTPError as exc:
               assert exc.code == 403, exc.code
+          settings = backend.website_settings()
+          settings['redirects'] = [{'old': '/old.html', 'new': '/404.html'}]
+          backend.save_website_settings(settings)
+          assert fetch('/old.html', 'ann', 'hunter2').geturl().endswith(
+              '/index.html'), 'saved redirects must wait until the next start'
           server.stop()
           assert not server.running
+          server.start(site, 8766, print)
+          assert fetch('/old.html', 'ann', 'hunter2').geturl().endswith('/404.html')
+          server.stop()
 
           # Turning the checks off is remembered; the password stays a hash on disk.
           backend.clear_website_password()
@@ -4030,6 +4041,71 @@ jobs:
 
       - name: Work out the version
         run: echo "M73MZ_VERSION=1.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
+      - name: Test editing website files
+        run: |
+          python3 -c "
+          import os, tempfile, backend
+          site = tempfile.mkdtemp()
+          os.makedirs(os.path.join(site, 'images'))
+          open(os.path.join(site, 'index.html'), 'w').write('<h1>Hello</h1>')
+          open(os.path.join(site, 'style.css'), 'w').write('body {}')
+          open(os.path.join(site, 'images', 'logo.png'), 'wb').write(b'PNGDATA')
+          listing = backend.website_listing(site)
+          names = [item['name'] for item in listing]
+          assert names == ['images', 'index.html', 'style.css'], names
+          index = next(item for item in listing if item['name'] == 'index.html')
+          assert index['editable'] is True, index
+          assert index['size'] == len('<h1>Hello</h1>'), index
+          inner = backend.website_listing(site, 'images')
+          assert [item['name'] for item in inner] == ['logo.png'], inner
+          assert inner[0]['editable'] is False, inner[0]
+          assert backend.website_is_text('photo.JPG') is False
+          assert backend.website_is_text('app.js') is True
+          try:
+              backend.read_website_file(site, 'images/logo.png')
+              raise AssertionError('expected ValueError for a binary file')
+          except ValueError:
+              pass
+          assert backend.read_website_file(site, 'index.html') == '<h1>Hello</h1>'
+          backend.save_website_file(site, 'index.html', '<h1>New</h1>')
+          assert open(os.path.join(site, 'index.html')).read() == '<h1>New</h1>'
+          backend.create_website_item(site, '', 'about.html', False)
+          backend.create_website_item(site, '', 'pages', True)
+          backend.create_website_item(site, 'pages', 'notes.txt', False)
+          assert os.path.isfile(os.path.join(site, 'about.html'))
+          assert os.path.isfile(os.path.join(site, 'pages', 'notes.txt'))
+          try:
+              backend.create_website_item(site, '', 'about.html', False)
+              raise AssertionError('expected ValueError for an existing name')
+          except ValueError:
+              pass
+          backend.rename_website_item(site, 'about.html', 'contact.html')
+          assert os.path.isfile(os.path.join(site, 'contact.html'))
+          assert not os.path.exists(os.path.join(site, 'about.html'))
+          backend.delete_website_item(site, 'pages')
+          assert not os.path.exists(os.path.join(site, 'pages'))
+          for bad in ('../outside.txt', 'images/../../outside', '/etc/passwd', 'a/../b', '..'):
+              try:
+                  backend.website_path(site, bad)
+                  raise AssertionError('expected ValueError for ' + bad)
+              except ValueError:
+                  pass
+          os.symlink('/etc/hosts', os.path.join(site, 'link.txt'))
+          try:
+              backend.website_path(site, 'link.txt')
+              raise AssertionError('expected ValueError for a link leading outside')
+          except ValueError:
+              pass
+          os.symlink(os.path.join(site, 'index.html'), os.path.join(site, 'inside.txt'))
+          assert backend.website_path(site, 'inside.txt').endswith('inside.txt')
+          try:
+              backend.save_website_file(site, 'images/logo.png', 'text')
+              raise AssertionError('expected ValueError for a binary file')
+          except ValueError:
+              pass
+          print('website files ok')
+          "
 
       - name: Build package
         run: sh build-deb.sh

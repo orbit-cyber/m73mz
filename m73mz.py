@@ -3165,6 +3165,257 @@ class AntimalwarePage(BasePage):
             self.show_details(True)
 
 
+class WebsiteFileEditor(tk.Toplevel):
+    """A small text window for one website file, with Save and Close without saving."""
+
+    def __init__(self, master, folder, relative, on_saved=None):
+        super().__init__(master)
+        self.title(f"Edit {relative}")
+        self.geometry("760x520")
+        self.configure(bg=BG)
+        self.folder = folder
+        self.relative = relative
+        self.on_saved = on_saved
+        try:
+            content = be.read_website_file(folder, relative)
+        except Exception as exc:
+            messagebox.showerror("Could not open the file", str(exc), parent=self)
+            self.destroy()
+            return
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+        ttk.Label(self, text=relative, font=FONT_BOLD).grid(
+            row=0, column=0, sticky="w", padx=12, pady=(10, 6))
+        frame = ttk.Frame(self)
+        frame.grid(row=1, column=0, sticky="nsew", padx=12)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        self.text = tk.Text(frame, wrap="none", undo=True,
+                            font=tkfont.nametofont("TkFixedFont"),
+                            bg="#ffffff", fg=TEXT, insertbackground=TEXT)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        yscroll = ttk.Scrollbar(frame, orient="vertical", command=self.text.yview)
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll = ttk.Scrollbar(frame, orient="horizontal", command=self.text.xview)
+        xscroll.grid(row=1, column=0, sticky="ew")
+        self.text.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        self.text.insert("1.0", content)
+        buttons = ttk.Frame(self)
+        buttons.grid(row=2, column=0, sticky="w", padx=12, pady=10)
+        self.save_btn = ttk.Button(buttons, text="Save", style="Primary.TButton",
+                                    command=self.save)
+        self.save_btn.grid(row=0, column=0)
+        ttk.Button(buttons, text="Close without saving", command=self.destroy).grid(
+            row=0, column=1, padx=(10, 0))
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.status_var, style="Muted.TLabel",
+                  wraplength=700, justify="left").grid(row=3, column=0, sticky="w",
+                                                       padx=12, pady=(0, 10))
+        self.text.focus_set()
+
+    def save(self):
+        content = self.text.get("1.0", "end-1c")
+        try:
+            be.save_website_file(self.folder, self.relative, content)
+        except Exception as exc:
+            self.status_var.set(f"The file could not be saved: {exc}")
+            return
+        if self.on_saved is not None:
+            self.on_saved(self.relative)
+        self.destroy()
+
+
+class WebsiteFilesPanel(ttk.Frame):
+    """The files and folders in the website folder: edit, create, rename and delete."""
+
+    def __init__(self, master, folder_getter, on_status=None):
+        super().__init__(master, style="Card.TFrame", padding=(18, 12))
+        self.folder_getter = folder_getter
+        self.on_status = on_status
+        self._relative = ""
+        self._rows = {}
+        self.columnconfigure(0, weight=1)
+        heading = ttk.Frame(self, style="CardInner.TFrame")
+        heading.grid(row=0, column=0, sticky="ew")
+        heading.columnconfigure(0, weight=1)
+        ttk.Label(heading, text="Files in my website", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.path_var = tk.StringVar(value="Website folder")
+        ttk.Label(heading, textvariable=self.path_var, style="CardMuted.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(2, 0))
+        self.up_btn = ttk.Button(heading, text="Up one folder", command=self.go_up,
+                                  state="disabled")
+        self.up_btn.grid(row=0, column=1, rowspan=2, sticky="e", padx=(8, 0))
+        self.refresh_btn = ttk.Button(heading, text="Refresh", command=self.refresh)
+        self.refresh_btn.grid(row=0, column=2, rowspan=2, sticky="e", padx=(8, 0))
+
+        self.tree = ttk.Treeview(self, columns=("name", "size"), show="headings", height=5,
+                                 selectmode="browse")
+        self.tree.heading("name", text="Name")
+        self.tree.heading("size", text="Size")
+        self.tree.column("name", width=420, anchor="w")
+        self.tree.column("size", width=110, anchor="w")
+        self.tree.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self.tree.bind("<<TreeviewSelect>>", lambda _event: self._update_buttons())
+        self.tree.bind("<Double-1>", lambda _event: self.open_selected())
+
+        buttons = ttk.Frame(self, style="CardInner.TFrame")
+        buttons.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.open_btn = ttk.Button(buttons, text="Open or edit", command=self.open_selected,
+                                    state="disabled")
+        self.open_btn.grid(row=0, column=0)
+        self.new_file_btn = ttk.Button(buttons, text="New file", command=self.new_file)
+        self.new_file_btn.grid(row=0, column=1, padx=(8, 0))
+        self.new_folder_btn = ttk.Button(buttons, text="New folder", command=self.new_folder)
+        self.new_folder_btn.grid(row=0, column=2, padx=(8, 0))
+        self.rename_btn = ttk.Button(buttons, text="Rename", command=self.rename_selected,
+                                      state="disabled")
+        self.rename_btn.grid(row=0, column=3, padx=(8, 0))
+        self.delete_btn = ttk.Button(buttons, text="Delete", command=self.delete_selected,
+                                      state="disabled")
+        self.delete_btn.grid(row=0, column=4, padx=(8, 0))
+
+        self.note_var = tk.StringVar(
+            value="Double-click a folder to open it. HTML, CSS, JavaScript, text and JSON "
+                  "files can be edited here; images and other files are only listed.")
+        ttk.Label(self, textvariable=self.note_var, style="CardMuted.TLabel", wraplength=780,
+                  justify="left").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.refresh()
+
+    def _say(self, message, kind="ok"):
+        if self.on_status is not None:
+            self.on_status(message, kind)
+        else:
+            self.note_var.set(message)
+
+    def refresh(self):
+        folder = self.folder_getter()
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self._rows = {}
+        self.path_var.set("Website folder" + (f" — {self._relative}/" if self._relative else ""))
+        self.up_btn.state(["!disabled"] if self._relative else ["disabled"])
+        if not os.path.isdir(folder):
+            self.note_var.set(f"There is no folder at {folder} yet. Choose your website folder "
+                              "or start the website once, then press Refresh.")
+            self._update_buttons()
+            return
+        try:
+            items = be.website_listing(folder, self._relative)
+        except Exception as exc:
+            self.note_var.set(f"The files could not be listed: {exc}")
+            self._update_buttons()
+            return
+        for item in items:
+            shown = item["name"] + "/" if item["is_dir"] else item["name"]
+            size = "" if item["is_dir"] else item["size_text"]
+            iid = self.tree.insert("", "end", values=(shown, size))
+            self._rows[iid] = item
+        if not items:
+            self.note_var.set("This folder is empty. Use “New file” or “New folder” to add "
+                              "something.")
+        self._update_buttons()
+
+    def _selected(self):
+        selection = self.tree.selection()
+        if not selection:
+            return None
+        return self._rows.get(selection[0])
+
+    def _update_buttons(self):
+        item = self._selected()
+        can_open = bool(item and (item["is_dir"] or item.get("editable")))
+        self.open_btn.state(["!disabled"] if can_open else ["disabled"])
+        self.rename_btn.state(["!disabled"] if item else ["disabled"])
+        self.delete_btn.state(["!disabled"] if item else ["disabled"])
+
+    def go_up(self):
+        if not self._relative:
+            return
+        parts = self._relative.split("/")
+        self._relative = "/".join(parts[:-1])
+        self.refresh()
+
+    def open_selected(self):
+        item = self._selected()
+        if item is None:
+            return
+        if item["is_dir"]:
+            self._relative = item["path"]
+            self.refresh()
+            return
+        if not item.get("editable"):
+            self.note_var.set(f"{item['name']} is an image or another file that is not a text "
+                              "file, so it is listed here but has no editor.")
+            return
+        WebsiteFileEditor(self, self.folder_getter(), item["path"], on_saved=self._file_saved)
+
+    def _file_saved(self, relative):
+        self.refresh()
+        self._say(f"Saved {relative}. The change shows on the next reload of the page.")
+
+    def new_file(self):
+        self._make_item(False)
+
+    def new_folder(self):
+        self._make_item(True)
+
+    def _make_item(self, is_dir):
+        what = "folder" if is_dir else "file"
+        name = simpledialog.askstring(f"New {what}", f"Name for the new {what}:", parent=self)
+        if name is None:
+            return
+        try:
+            be.create_website_item(self.folder_getter(), self._relative, name, is_dir)
+        except ValueError as exc:
+            self.note_var.set(str(exc))
+            return
+        except Exception as exc:
+            self.note_var.set(f"The new {what} could not be made: {exc}")
+            return
+        self.refresh()
+        self._say(f"The new {what} “{name.strip()}” was made.")
+
+    def rename_selected(self):
+        item = self._selected()
+        if item is None:
+            return
+        new_name = simpledialog.askstring("Rename", f"New name for {item['name']}:",
+                                           initialvalue=item["name"], parent=self)
+        if new_name is None or new_name.strip() == item["name"]:
+            return
+        try:
+            be.rename_website_item(self.folder_getter(), item["path"], new_name)
+        except ValueError as exc:
+            self.note_var.set(str(exc))
+            return
+        except Exception as exc:
+            self.note_var.set(f"It could not be renamed: {exc}")
+            return
+        self.refresh()
+        self._say(f"“{item['name']}” was renamed to “{new_name.strip()}”.")
+
+    def delete_selected(self):
+        item = self._selected()
+        if item is None:
+            return
+        if item["is_dir"]:
+            detail = "The folder and everything in it will be deleted."
+        else:
+            detail = "The file will be deleted."
+        if not messagebox.askyesno(
+                "Delete this from your website?",
+                f"{detail}\n\nDelete “{item['name']}”?\n\nThis cannot be undone."):
+            return
+        try:
+            be.delete_website_item(self.folder_getter(), item["path"])
+        except Exception as exc:
+            self.note_var.set(f"It could not be deleted: {exc}")
+            return
+        self.refresh()
+        self._say(f"“{item['name']}” was deleted.")
+
+
 class WebsitePage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "My website",
@@ -3353,6 +3604,9 @@ class WebsitePage(BasePage):
         self.visitors.grid(row=12, column=0, sticky="ew", pady=(16, 0))
         self.site_visits = WebsiteVisitsPanel(self.body)
         self.site_visits.grid(row=13, column=0, sticky="ew", pady=(16, 0))
+        self.files = WebsiteFilesPanel(self.body, self._site_folder, self.set_status)
+        self.files.grid(row=14, column=0, sticky="ew", pady=(16, 0))
+        self.folder_var.trace_add("write", lambda *_args: self.files.refresh())
 
         self._refresh_lock_summary()
         self._show_stopped_status()
@@ -3366,6 +3620,7 @@ class WebsitePage(BasePage):
         self.traffic.refresh()
         self.visitors.refresh()
         self.site_visits.refresh()
+        self.files.refresh()
 
     def _open_backups(self):
         self.app.show_page("backups")
