@@ -1674,6 +1674,41 @@ jobs:
           finally:
               backend.packaged_copy = real_packaged
           print('updating by itself ok')
+
+          # The six-hourly look must ask GitHub fresh, so a release that came out since
+          # yesterday's answer is still seen; with the switch off it asks nothing.
+          import m73mz
+
+          class FakeHome:
+              def __init__(self):
+                  self.calls = []
+
+              def check_updates(self, force=False):
+                  self.calls.append(force)
+
+          class FakeApp:
+              _auto_update_tick = m73mz.App._auto_update_tick
+
+              def __init__(self):
+                  self.pages = {'home': FakeHome()}
+                  self.waits = []
+
+              def after(self, delay, callback=None):
+                  self.waits.append(delay)
+
+          backend.set_auto_update_enabled(True)
+          try:
+              fake = FakeApp()
+              m73mz.App._auto_update_tick(fake)
+              assert fake.pages['home'].calls == [True], fake.pages['home'].calls
+              assert fake.waits == [backend.AUTO_UPDATE_HOURS * 60 * 60 * 1000], fake.waits
+              backend.set_auto_update_enabled(False)
+              fake = FakeApp()
+              m73mz.App._auto_update_tick(fake)
+              assert fake.pages['home'].calls == [], fake.pages['home'].calls
+          finally:
+              backend.set_auto_update_enabled(False)
+          print('auto update tick ok')
           PY
 
       - name: Test updating from the real release
@@ -3937,6 +3972,12 @@ jobs:
 
       - name: Build package
         run: sh build-deb.sh
+
+      - name: Check the package carries its version
+        run: |
+          grep -q "APP_VERSION = \"${M73MZ_VERSION}\"" \
+            "dist/m73mz_${M73MZ_VERSION}_all/opt/m73mz/backend.py"
+          echo "The package is version ${M73MZ_VERSION}."
 
       - uses: actions/upload-artifact@v4
         with:
