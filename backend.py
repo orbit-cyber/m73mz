@@ -654,6 +654,9 @@ def website_file_copy_plan(sources, website_folder):
         seen.add(key)
         if os.path.islink(target):
             raise ValueError(f"The destination {relative} is a symbolic link; it was not changed.")
+        if (kind == "file" and source is not None
+                and os.path.realpath(source) == os.path.realpath(target)):
+            raise ValueError(f"{relative} is already in the website folder.")
         if os.path.lexists(target):
             if kind == "file" and not os.path.isfile(target):
                 raise ValueError(f"A folder already exists where {relative} would go.")
@@ -704,17 +707,28 @@ def website_file_copy_plan(sources, website_folder):
             "source_names": source_names}
 
 
-def copy_website_files(sources, website_folder, replace=False, emit=None):
-    """Copy chosen files or folders under the website root, only replacing confirmed files."""
+def copy_website_files(sources, website_folder, replace=False, emit=None,
+                       confirmed_conflicts=None):
+    """Copy selected files under the website root, replacing only confirmed existing files."""
     say = emit if emit is not None else (lambda _line: None)
     plan = website_file_copy_plan(sources, website_folder)
     if plan["conflicts"] and not replace:
         names = ", ".join(plan["conflicts"])
         raise FileExistsError(f"These website files already exist: {names}")
+    if confirmed_conflicts is not None:
+        approved = {os.path.normcase(os.path.normpath(path))
+                    for path in confirmed_conflicts}
+        unconfirmed = [path for path in plan["conflicts"]
+                       if os.path.normcase(os.path.normpath(path)) not in approved]
+        if unconfirmed:
+            names = ", ".join(unconfirmed)
+            raise FileExistsError(
+                f"These website files appeared after the confirmation and were not replaced: {names}")
 
     root = plan["root"]
     os.makedirs(root, exist_ok=True)
     copied = []
+    replaced = []
     folders = []
     for entry in plan["entries"]:
         target = _website_copy_target(root, entry["relative"])
@@ -735,13 +749,13 @@ def copy_website_files(sources, website_folder, replace=False, emit=None):
                 raise ValueError(f"A folder already exists where {entry['relative']} would go.")
             if not replace:
                 raise FileExistsError(f"The website file {entry['relative']} already exists.")
-        if os.path.realpath(entry["source"]) == os.path.realpath(target):
-            raise ValueError(f"{entry['relative']} is already in the website folder.")
+            replaced.append(entry["relative"])
         say(f"Copying {entry['relative']} into the website folder…")
         shutil.copy2(entry["source"], target)
         copied.append(entry["relative"])
 
-    return {"files": copied, "folders": folders, "source_names": plan["source_names"]}
+    return {"files": copied, "folders": folders, "replaced": replaced,
+            "source_names": plan["source_names"]}
 
 
 def lan_address():
@@ -951,7 +965,7 @@ def delete_website_item(folder, relative):
 
 WEBSITE_FILE = "website.json"
 WEBSITE_DEFAULTS = {"no_listings": True, "headers": True, "local_only": False,
-                    "auth": None, "redirects": []}
+                    "auth": None, "logins": [], "redirects": []}
 PASSWORD_ROUNDS = 210_000
 
 
@@ -989,6 +1003,13 @@ def website_config_path():
     return os.path.join(CONFIG_DIR, WEBSITE_FILE)
 
 
+def _clean_login(entry):
+    """One {'username', 'hash'} entry from saved data, or None when it is not usable."""
+    if isinstance(entry, dict) and entry.get("username") and entry.get("hash"):
+        return {"username": str(entry["username"]), "hash": str(entry["hash"])}
+    return None
+
+
 def website_settings():
     """The Lock down options saved for the website, with sensible defaults for anything missing."""
     try:
@@ -999,12 +1020,24 @@ def website_settings():
     if not isinstance(data, dict):
         data = {}
     settings = dict(WEBSITE_DEFAULTS)
+    settings["logins"] = []
+    settings["redirects"] = []
     for key in ("no_listings", "headers", "local_only"):
         if key in data:
             settings[key] = bool(data[key])
-    auth = data.get("auth")
-    if isinstance(auth, dict) and auth.get("username") and auth.get("hash"):
-        settings["auth"] = {"username": str(auth["username"]), "hash": str(auth["hash"])}
+    if isinstance(data.get("logins"), list):
+        for entry in data["logins"]:
+            cleaned = _clean_login(entry)
+            if cleaned is not None and not any(
+                    known["username"] == cleaned["username"] for known in settings["logins"]):
+                settings["logins"].append(cleaned)
+    if not settings["logins"]:
+        # Older copies kept a single name and password under "auth"; it becomes the first
+        # person on the list.
+        legacy = _clean_login(data.get("auth"))
+        if legacy is not None:
+            settings["logins"].append(legacy)
+    settings["auth"] = settings["logins"][0] if settings["logins"] else None
     try:
         settings["redirects"] = _validate_website_redirects(data.get("redirects", []))
     except ValueError:
@@ -1013,14 +1046,24 @@ def website_settings():
 
 
 def save_website_settings(settings):
-    """Keep the website options in the user's config; the password stays a hash there."""
+    """Keep the website options in the user's config; only password hashes are written."""
     state = dict(WEBSITE_DEFAULTS)
+    state["logins"] = []
+    state["redirects"] = []
     for key in ("no_listings", "headers", "local_only"):
         state[key] = bool(settings.get(key))
-    auth = settings.get("auth")
-    state["auth"] = ({"username": str(auth["username"]), "hash": str(auth["hash"])}
-                     if isinstance(auth, dict) and auth.get("username") and auth.get("hash")
-                     else None)
+    logins = []
+    for entry in settings.get("logins") or []:
+        cleaned = _clean_login(entry)
+        if cleaned is not None and not any(
+                known["username"] == cleaned["username"] for known in logins):
+            logins.append(cleaned)
+    if not logins:
+        legacy = _clean_login(settings.get("auth"))
+        if legacy is not None:
+            logins.append(legacy)
+    state["logins"] = logins
+    state["auth"] = logins[0] if logins else None
     state["redirects"] = _validate_website_redirects(settings.get("redirects", []))
     os.makedirs(CONFIG_DIR, exist_ok=True)
     path = website_config_path()
@@ -1054,28 +1097,73 @@ def verify_password(stored, password):
     return hmac.compare_digest(digest.hex(), digest_hex)
 
 
-def website_is_protected(settings=None):
-    """A password or the home-network-only option keeps people out, so the site is locked."""
+def website_logins(settings=None):
+    """The people who may enter, as [{'username', 'hash'}, ...]."""
     settings = website_settings() if settings is None else settings
-    return bool(settings.get("auth")) or bool(settings.get("local_only"))
+    entries = []
+    for item in settings.get("logins") or []:
+        cleaned = _clean_login(item)
+        if cleaned is not None:
+            entries.append(cleaned)
+    return entries
+
+
+def website_login_names(settings=None):
+    """The names of the people who may enter, never their passwords or hashes."""
+    return [entry["username"] for entry in website_logins(settings)]
+
+
+def website_is_protected(settings=None):
+    """A name and password, or the home-network-only option, keeps people out."""
+    settings = website_settings() if settings is None else settings
+    return bool(website_logins(settings)) or bool(settings.get("local_only"))
+
+
+def add_website_login(username, password):
+    """Add one person who may enter, or give a name already on the list a new password."""
+    name = " ".join(str(username or "").split())
+    if not name:
+        raise ValueError("Type the name of the person who may enter, and a password for them.")
+    if not password:
+        raise ValueError("Type a password for that person first.")
+    settings = website_settings()
+    for entry in settings["logins"]:
+        if entry["username"] == name:
+            entry["hash"] = hash_password(password)
+            save_website_settings(settings)
+            return settings
+    settings["logins"].append({"username": name, "hash": hash_password(password)})
+    save_website_settings(settings)
+    return settings
+
+
+def remove_website_login(username):
+    """Take one person off the list of those who may enter."""
+    name = " ".join(str(username or "").split())
+    settings = website_settings()
+    settings["logins"] = [entry for entry in settings["logins"]
+                          if entry["username"] != name]
+    save_website_settings(settings)
+    return settings
 
 
 def set_website_password(username, password):
-    """Store a name and the hash of its password; the password itself is never written."""
-    username = " ".join(str(username or "").split())
-    if not username:
-        raise ValueError("Type the user name people should enter, as well as the password.")
+    """Keep one name and the hash of its password on the list, replacing anyone who was there."""
+    name = " ".join(str(username or "").split())
+    if not name:
+        raise ValueError("Type the name of the person who may enter, and a password for them.")
     if not password:
-        raise ValueError("Type a password first.")
+        raise ValueError("Type a password for that person first.")
     settings = website_settings()
-    settings["auth"] = {"username": username, "hash": hash_password(password)}
+    settings["logins"] = [{"username": name, "hash": hash_password(password)}]
     save_website_settings(settings)
     return settings
 
 
 def clear_website_password():
+    """Take everyone off the list, so the website no longer asks for a name and password."""
     settings = website_settings()
-    settings["auth"] = None
+    settings["logins"] = []
     save_website_settings(settings)
     return settings
 
@@ -1108,9 +1196,7 @@ class WebsiteServer:
             os.makedirs(folder, exist_ok=True)
             on_line(f"Created folder {folder}")
         settings = settings or website_settings()
-        auth = settings.get("auth") or {}
-        username = str(auth.get("username") or "")
-        password_hash = str(auth.get("hash") or "")
+        logins = {entry["username"]: entry["hash"] for entry in website_logins(settings)}
         no_listings = bool(settings.get("no_listings"))
         headers = bool(settings.get("headers"))
         redirects = {item["old"]: item["new"]
@@ -1142,8 +1228,8 @@ class WebsiteServer:
                                              self.log_date_time_string(), fmt % args))
 
             def _may_use(self):
-                """Ask for the name and password when the site is locked with one."""
-                if not (username and password_hash):
+                """Ask for the name and password of one of the people on the list."""
+                if not logins:
                     return True
                 header = self.headers.get("Authorization") or ""
                 if header.startswith("Basic "):
@@ -1152,9 +1238,10 @@ class WebsiteServer:
                     except (ValueError, UnicodeDecodeError):
                         given = ""
                     name, _, password = given.partition(":")
-                    if (hmac.compare_digest(name.encode("utf-8"), username.encode("utf-8"))
-                            and verify_password(password_hash, password)):
-                        return True
+                    for known, stored_hash in logins.items():
+                        if (hmac.compare_digest(name.encode("utf-8"), known.encode("utf-8"))
+                                and verify_password(stored_hash, password)):
+                            return True
                 on_line(f"{self.address_string()} - wrong name or password")
                 body = b"Wrong name or password.\n"
                 self.send_response(401)
@@ -6320,6 +6407,139 @@ def website_visit_report(now=None, limit=VISITOR_LIMIT):
     return report
 
 
+# ------------------------------------------------------- website link check
+
+HTML_PAGE_SUFFIXES = (".html", ".htm")
+
+
+class _PageLinks(html.parser.HTMLParser):
+    """The addresses of the links and pictures a page points at."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        field = "href" if tag == "a" else "src" if tag == "img" else ""
+        if not field:
+            return
+        for name, value in attrs:
+            if name == field and value:
+                self.links.append(value)
+
+
+def _local_page_path(link):
+    """The path a link points at on this website, or None for outside links and jumps.
+
+    Links to another website (http, https, mailto and the like) and jumps within the same
+    page (#top) point at no file in the folder, so they are left alone.
+    """
+    link = (link or "").strip()
+    if not link or link.startswith("#"):
+        return None
+    parts = urllib.parse.urlsplit(link)
+    if parts.scheme or parts.netloc or not parts.path:
+        return None
+    return urllib.parse.unquote(parts.path)
+
+
+def _site_target_exists(folder, page, path):
+    """Whether the local path a page links to exists in the website folder."""
+    if path.startswith("/"):
+        relative = path.lstrip("/")
+    else:
+        relative = posixpath.join(posixpath.dirname(page), path)
+    relative = posixpath.normpath(relative)
+    if relative in ("", "."):
+        return True
+    if relative == ".." or relative.startswith("../"):
+        return False
+    return os.path.exists(os.path.join(folder, *relative.split("/")))
+
+
+def _html_pages(folder):
+    """Every HTML page in a website folder, as paths relative to it, sorted."""
+    pages = []
+    for root, dirs, files in os.walk(folder):
+        dirs.sort()
+        for name in files:
+            if name.lower().endswith(HTML_PAGE_SUFFIXES):
+                pages.append(os.path.relpath(os.path.join(root, name), folder)
+                             .replace(os.sep, "/"))
+    return sorted(pages)
+
+
+def _read_html_links(path):
+    """The links and pictures of one HTML page, or [] when it cannot be read."""
+    collector = _PageLinks()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            collector.feed(fh.read())
+            collector.close()
+    except (OSError, ValueError):
+        return []
+    return collector.links
+
+
+def website_link_check(folder):
+    """Read the HTML pages of a website folder and report an index page and missing links.
+
+    Nothing in the folder is changed. Returns a dict with: folder, exists (whether the
+    folder is there), has_index, index_page (the name found, or ''), pages (the HTML pages,
+    relative and sorted) and missing ([{'page', 'target'}] for links and pictures that
+    point at a local file which does not exist).
+    """
+    folder = os.path.abspath(os.path.expanduser(str(folder or "")))
+    report = {"folder": folder, "exists": os.path.isdir(folder), "has_index": False,
+              "index_page": "", "pages": [], "missing": []}
+    if not report["exists"]:
+        return report
+    for name in ("index.html", "index.htm"):
+        if os.path.isfile(os.path.join(folder, name)):
+            report["has_index"] = True
+            report["index_page"] = name
+            break
+    pages = _html_pages(folder)
+    report["pages"] = pages
+    missing = []
+    for page in pages:
+        path = os.path.join(folder, *page.split("/"))
+        seen = set()
+        for link in _read_html_links(path):
+            target = _local_page_path(link)
+            if target is None or target in seen:
+                continue
+            seen.add(target)
+            if not _site_target_exists(folder, page, target):
+                missing.append({"page": page, "target": target})
+    report["missing"] = missing
+    return report
+
+
+def describe_website_check(report):
+    """The result of a website check in plain words, for the card on the My website page."""
+    if not report.get("exists"):
+        return (f"The folder {report.get('folder', '')} does not exist yet, "
+                "so there is nothing to check.")
+    if not report.get("pages"):
+        return "No HTML pages were found in this folder yet."
+    if report.get("has_index"):
+        text = f"There is an index page ({report.get('index_page') or 'index.html'})."
+    else:
+        text = "There is no index.html in this folder, so there is no home page yet."
+    count = len(report.get("missing") or [])
+    if not count:
+        if report.get("has_index"):
+            text += " All good: every link and picture points to a file that exists."
+        else:
+            text += " Every link and picture points to a file that exists."
+    elif count == 1:
+        text += " 1 link or picture points to a file that does not exist."
+    else:
+        text += f" {count} links or pictures point to files that do not exist."
+    return text
+
+
 # ------------------------------------------------ minecraft server service
 
 SERVER_UNIT = "m73mz-minecraft"
@@ -6456,6 +6676,157 @@ def restart_server_service(emit=None):
     if code != 0:
         raise RuntimeError("systemd could not restart the Minecraft server.")
     say("The Minecraft server is running again.")
+    return True
+
+
+# ----------------------------------------------------- website service
+
+WEBSITE_UNIT = "m73mz-website"
+WEBSITE_SERVICE_FILE = "website-service.json"
+
+
+def website_unit_path(suffix="service"):
+    return os.path.join(SYSTEMD_USER_DIR, f"{WEBSITE_UNIT}.{suffix}")
+
+
+def website_service_file():
+    return os.path.join(CONFIG_DIR, WEBSITE_SERVICE_FILE)
+
+
+def website_port_number(port):
+    """The website port as a number between 1 and 65535; raises ValueError in plain words."""
+    try:
+        number = int(str(port).strip())
+    except (TypeError, ValueError):
+        raise ValueError("Please type a port number such as 8000.")
+    if not 1 <= number <= 65535:
+        raise ValueError("The website port must be between 1 and 65535.")
+    return number
+
+
+def app_command():
+    """This app's own command: the same Python and m73mz.py that are running now."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "m73mz.py")
+    return [sys.executable, script]
+
+
+def website_service_unit(folder, port):
+    """The systemd user service text that shows this website folder and port by itself."""
+    folder = os.path.abspath(os.path.expanduser(str(folder or "")))
+    number = website_port_number(port)
+    argv = app_command() + ["--serve-website", folder, str(number)]
+    command = " ".join(_systemd_quote(part) for part in argv)
+    return (
+        "[Unit]\n"
+        "Description=m73mz website\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart={command}\n"
+        "Restart=on-failure\n"
+        "RestartSec=10\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def website_service_info():
+    """The folder and port the service was set up for, or None when it is not set up."""
+    try:
+        with open(website_service_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("folder"), str):
+        return None
+    folder = data["folder"].strip()
+    if not folder:
+        return None
+    try:
+        number = website_port_number(data.get("port"))
+    except ValueError:
+        return None
+    return {"folder": folder, "port": number}
+
+
+def website_service_installed():
+    """Whether the background service for the website is set up."""
+    return os.path.isfile(website_unit_path("service"))
+
+
+def website_service_state():
+    """'not installed', 'running' or 'stopped' for the website background service."""
+    if not website_service_installed():
+        return "not installed"
+    if not has_tool("systemctl"):
+        return "stopped"
+    proc = run([find_tool("systemctl"), "--user", "is-active", f"{WEBSITE_UNIT}.service"],
+               timeout=30)
+    state = (proc.stdout or "").strip()
+    return "running" if state in ("active", "activating", "reloading") else "stopped"
+
+
+def install_website_service(folder, port, emit=None):
+    """Write and switch on the systemd user service that shows this website by itself."""
+    say = emit if emit is not None else (lambda _line: None)
+    folder = os.path.abspath(os.path.expanduser(str(folder or "")))
+    if not os.path.isdir(folder):
+        raise RuntimeError(f"There is no folder {folder}. Choose a folder with web pages first.")
+    number = website_port_number(port)
+    text = website_service_unit(folder, number)
+    os.makedirs(SYSTEMD_USER_DIR, exist_ok=True)
+    path = website_unit_path("service")
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(part, path)
+    say(f"Wrote {path}")
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    info_part = website_service_file() + ".part"
+    with open(info_part, "w", encoding="utf-8") as fh:
+        json.dump({"folder": folder, "port": number}, fh, indent=1)
+    os.replace(info_part, website_service_file())
+    _systemctl_user(["daemon-reload"], emit)
+    code = _systemctl_user(["enable", "--now", f"{WEBSITE_UNIT}.service"], emit)
+    if code != 0:
+        raise RuntimeError("The service file was written, but systemd would not start it.")
+    say(f"The background service is installed and shows {folder} on port {number}.")
+    return True
+
+
+def remove_website_service(emit=None):
+    """Switch off and delete the systemd user service for the website."""
+    say = emit if emit is not None else (lambda _line: None)
+    if has_tool("systemctl"):
+        _systemctl_user(["disable", "--now", f"{WEBSITE_UNIT}.service"], emit)
+    path = website_unit_path("service")
+    try:
+        os.remove(path)
+        say(f"Removed {path}")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        say(f"Could not remove {path}: {exc}")
+    try:
+        os.remove(website_service_file())
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        say(f"Could not remove {website_service_file()}: {exc}")
+    if has_tool("systemctl"):
+        _systemctl_user(["daemon-reload"], emit)
+    say("The background service is removed.")
+    return True
+
+
+def stop_website_service(emit=None):
+    """Stop the website that is running as the background service."""
+    say = emit if emit is not None else (lambda _line: None)
+    code = _systemctl_user(["stop", f"{WEBSITE_UNIT}.service"], emit)
+    if code != 0:
+        raise RuntimeError("systemd could not stop the website.")
+    say("The website is stopped.")
     return True
 
 

@@ -166,9 +166,123 @@ jobs:
           website.set_status('Locked for the test.', 'ok', lock=True)
           assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
           assert website.lock_var.get(), 'the lock down card describes the site'
+          assert website.service_install_btn.cget('text') == 'Install the service'
+          assert website.service_remove_btn.cget('text') == 'Remove the service'
+          assert website.service_refresh_btn.cget('text') == 'Refresh'
+          assert website._service_state == 'not installed', website._service_state
+          assert website.service_var.get().startswith('No background service is set up'), \
+              website.service_var.get()
+          assert not website.service_remove_btn.instate(['!disabled']), 'nothing to remove yet'
+          real_site_state = backend.website_service_state
+          backend.website_service_state = lambda: 'running'
+          try:
+              website.refresh_service()
+              app.update()
+              assert website.service_var.get().startswith('The background service is set up'), \
+                  website.service_var.get()
+              assert website.start_btn.instate(['disabled']), \
+                  'the service already shows the website'
+              assert not website.stop_btn.instate(['disabled']), \
+                  'Stop stops the website the service shows'
+              assert website.service_remove_btn.instate(['disabled']), \
+                  'the website has to be stopped before the service is removed'
+              website.install_service()
+              assert 'Stop the website first' in website.status_var.get(), website.status_var.get()
+              website.remove_service()
+              assert 'Stop the website first' in website.status_var.get(), website.status_var.get()
+              website.start()
+              assert 'already running by itself' in website.status_var.get(), \
+                  website.status_var.get()
+          finally:
+              backend.website_service_state = real_site_state
+          website.refresh_service()
+          assert not website.service_remove_btn.instate(['!disabled'])
           assert website.files.tree.heading('name', 'text') == 'Name'
           assert website.files.open_btn.cget('text') == 'Open or edit'
           assert website.files.open_btn.instate(['disabled']), 'nothing is picked in the files list'
+          website.redirect_old_var.set('old-ui.html')
+          website.redirect_new_var.set('/new.html')
+          website.add_redirect()
+          assert not website.settings['redirects'], 'an old path must start with /'
+          website.redirect_old_var.set('/old-ui.html')
+          website.add_redirect()
+          assert website.settings['redirects'] == [
+              {'old': '/old-ui.html', 'new': '/new.html'}], website.settings['redirects']
+          assert len(website.redirect_rows.winfo_children()) == 1
+          website.redirect_rows.winfo_children()[0].winfo_children()[1].invoke()
+          app.update()
+          assert website.settings['redirects'] == []
+          assert 'No redirects saved' in website.redirect_rows.winfo_children()[0].cget('text')
+
+          upload_work = tempfile.mkdtemp()
+          upload_root = os.path.join(upload_work, 'site')
+          os.makedirs(upload_root)
+          first_source = os.path.join(upload_work, 'one.html')
+          second_source = os.path.join(upload_work, 'two.css')
+          open(first_source, 'w').write('first version')
+          open(second_source, 'w').write('body {}')
+          website.folder_var.set(upload_root)
+          real_open_dialog = m73mz.filedialog.askopenfilenames
+          real_folder_dialog = m73mz.filedialog.askdirectory
+          real_askyesno = m73mz.messagebox.askyesno
+          selected_files = {'paths': (first_source, second_source)}
+          selected_folder = {'path': ''}
+          dialog_calls, prompts = [], []
+          replace_choice = {'yes': False}
+          m73mz.filedialog.askopenfilenames = lambda **kwargs: (dialog_calls.append(kwargs) or selected_files['paths'])
+          m73mz.filedialog.askdirectory = lambda **kwargs: selected_folder['path']
+          m73mz.messagebox.askyesno = lambda title, text, parent=None: (prompts.append((title, text)) or replace_choice['yes'])
+
+          def wait_for_upload():
+              deadline = time.time() + 5
+              while website.add_files_btn.instate(['disabled']) and time.time() < deadline:
+                  app.update()
+                  time.sleep(0.02)
+              app.update()
+              assert not website.add_files_btn.instate(['disabled']), website.status_var.get()
+
+          try:
+              website.add_files()
+              wait_for_upload()
+              assert len(dialog_calls) == 1 and dialog_calls[0]['parent'] == website, dialog_calls
+              assert not prompts, prompts
+              assert open(os.path.join(upload_root, 'one.html')).read() == 'first version'
+              assert open(os.path.join(upload_root, 'two.css')).read() == 'body {}'
+              assert 'Copied 2 files' in website.status_var.get(), website.status_var.get()
+
+              replacement_source = os.path.join(upload_work, 'one.html')
+              extra_source = os.path.join(upload_work, 'extra.txt')
+              open(replacement_source, 'w').write('replacement')
+              open(extra_source, 'w').write('extra')
+              selected_files['paths'] = (replacement_source, extra_source)
+              website.add_files()
+              wait_for_upload()
+              assert len(prompts) == 1 and 'one.html' in prompts[0][1], prompts
+              assert open(os.path.join(upload_root, 'one.html')).read() == 'first version'
+              assert not os.path.exists(os.path.join(upload_root, 'extra.txt'))
+              assert 'Nothing was copied' in website.status_var.get(), website.status_var.get()
+
+              replace_choice['yes'] = True
+              website.add_files()
+              wait_for_upload()
+              assert len(prompts) == 2, prompts
+              assert open(os.path.join(upload_root, 'one.html')).read() == 'replacement'
+              assert open(os.path.join(upload_root, 'extra.txt')).read() == 'extra'
+              assert 'replaced 1 existing file' in website.status_var.get(), website.status_var.get()
+
+              selected_folder['path'] = os.path.join(upload_work, 'gallery')
+              os.makedirs(os.path.join(selected_folder['path'], 'photos', 'empty'))
+              open(os.path.join(selected_folder['path'], 'photos', 'picture.png'), 'wb').write(b'picture')
+              website.add_folder()
+              wait_for_upload()
+              assert open(os.path.join(upload_root, 'gallery', 'photos', 'picture.png'), 'rb').read() == b'picture'
+              assert os.path.isdir(os.path.join(upload_root, 'gallery', 'photos', 'empty'))
+              assert len(prompts) == 2, prompts
+          finally:
+              m73mz.filedialog.askopenfilenames = real_open_dialog
+              m73mz.filedialog.askdirectory = real_folder_dialog
+              m73mz.messagebox.askyesno = real_askyesno
+
           security = app.pages['security']
           assert security.integrity_var.get(), 'the file integrity card explains itself'
           security._show_results([{'key': 'firewall', 'title': 'Firewall', 'status': 'pass',
@@ -518,6 +632,101 @@ jobs:
           assert not server.running
           print('website server ok')
           "
+
+      - name: Test the website service
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys, tempfile, time, urllib.request, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.SYSTEMD_USER_DIR = os.path.join(work, 'systemd')
+          site = os.path.join(work, 'site')
+          os.makedirs(site)
+
+          # The unit shows the chosen folder and port with this app's no-window website mode.
+          text = backend.website_service_unit(site, 8123)
+          assert 'Description=m73mz website' in text, text
+          assert '--serve-website' in text and site in text and ' 8123' in text, text
+          assert 'Restart=on-failure' in text, text
+          assert 'WantedBy=default.target' in text, text
+          assert text.count('ExecStart=') == 1, text
+          for bad in ('', 'lots', 0, 70000):
+              try:
+                  backend.website_service_unit(site, bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+
+          # Installing writes the unit and switches it on; the state then reads as running.
+          calls = []
+
+          class Result:
+              def __init__(self, code, output=''):
+                  self.returncode, self.stdout, self.stderr = code, output, ''
+
+          real_systemctl = backend._systemctl_user
+          real_run, real_which, real_find = backend.run, backend.has_tool, backend.find_tool
+          backend._systemctl_user = lambda args, emit=None: calls.append(list(args)) or 0
+          backend.has_tool = lambda name: name == 'systemctl'
+          backend.find_tool = (
+              lambda name: '/usr/bin/systemctl' if name == 'systemctl' else real_find(name))
+          backend.run = lambda argv, elevated=False, timeout=300: Result(0, 'active\n')
+          try:
+              assert backend.website_service_state() == 'not installed'
+              assert backend.website_service_info() is None
+              assert backend.install_website_service(site, 8123, print) is True
+              assert os.path.isfile(backend.website_unit_path('service'))
+              assert ['daemon-reload'] in calls, calls
+              assert ['enable', '--now', 'm73mz-website.service'] in calls, calls
+              assert backend.website_service_info() == {'folder': site, 'port': 8123}, \
+                  backend.website_service_info()
+              assert backend.website_service_installed() is True
+              assert backend.website_service_state() == 'running'
+
+              # A stopped unit reads as stopped, and stopping it says so.
+              backend.run = lambda argv, elevated=False, timeout=300: Result(3, 'inactive\n')
+              assert backend.website_service_state() == 'stopped'
+              assert backend.stop_website_service(print) is True
+              assert ['stop', 'm73mz-website.service'] in calls, calls
+
+              # A folder that is not there is said plainly instead of writing a broken unit.
+              try:
+                  backend.install_website_service(os.path.join(work, 'missing'), 8123)
+                  raise AssertionError('expected RuntimeError for a missing folder')
+              except RuntimeError as exc:
+                  assert 'no folder' in str(exc).lower(), exc
+
+              # Removing turns the unit off and deletes the files again.
+              assert backend.remove_website_service(print) is True
+              assert not backend.website_service_installed()
+              assert backend.website_service_info() is None
+              assert ['disable', '--now', 'm73mz-website.service'] in calls, calls
+          finally:
+              backend._systemctl_user = real_systemctl
+              backend.run, backend.has_tool, backend.find_tool = real_run, real_which, real_find
+
+          # The no-window mode really serves the folder until it is stopped.
+          open(os.path.join(site, 'index.html'), 'w').write('hello service')
+          port = 8124
+          proc = subprocess.Popen(
+              [sys.executable, os.path.abspath('m73mz.py'), '--serve-website', site, str(port)],
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+          try:
+              body = ''
+              deadline = time.time() + 20
+              while time.time() < deadline and not body:
+                  try:
+                      body = urllib.request.urlopen(
+                          'http://127.0.0.1:%d/' % port, timeout=2).read().decode()
+                  except Exception:
+                      time.sleep(0.2)
+              assert body == 'hello service', body
+          finally:
+              proc.terminate()
+              proc.wait(timeout=10)
+          print('website service ok')
+          PY
 
       - name: Test the sharing link tunnel
         run: |
@@ -1881,24 +2090,40 @@ jobs:
           # Nothing is set yet, so the site is open and the private defaults are on.
           assert backend.website_settings() == {'no_listings': True, 'headers': True,
                                                 'local_only': False, 'auth': None,
-                                                'redirects': []}
+                                                'logins': [], 'redirects': []}
           assert not backend.website_is_protected()
 
-          backend.set_website_password('ann', 'hunter2')
+          # Several people may enter, each with their own password; only hashes are kept.
+          backend.add_website_login('ann', 'hunter2')
+          backend.add_website_login('  bob ', 's3cret!')
           settings = backend.website_settings()
-          assert settings['auth']['username'] == 'ann', settings
-          assert 'hunter2' not in settings['auth']['hash'], settings['auth']
-          assert settings['auth']['hash'].startswith('pbkdf2_sha256\$'), settings['auth']
-          assert backend.verify_password(settings['auth']['hash'], 'hunter2')
-          assert not backend.verify_password(settings['auth']['hash'], 'hunter3')
+          assert backend.website_login_names(settings) == ['ann', 'bob'], settings['logins']
+          ann = settings['logins'][0]
+          assert ann['username'] == 'ann', ann
+          assert 'hunter2' not in ann['hash'] and 'hunter2' not in str(settings), settings
+          assert 's3cret!' not in str(settings), settings
+          assert ann['hash'].startswith('pbkdf2_sha256\$'), ann
+          assert ann['hash'] != settings['logins'][1]['hash'], 'each password has its own salt'
+          assert backend.verify_password(ann['hash'], 'hunter2')
+          assert not backend.verify_password(ann['hash'], 'hunter3')
+          assert backend.verify_password(settings['logins'][1]['hash'], 's3cret!')
           assert backend.website_is_protected(settings)
           mode = stat.S_IMODE(os.stat(backend.website_config_path()).st_mode)
           assert mode == 0o600, oct(mode)
-          try:
-              backend.set_website_password('', 'hunter2')
-              raise AssertionError('expected ValueError for an empty name')
-          except ValueError:
-              pass
+          for bad in (('', 'hunter2'), ('ann', '')):
+              try:
+                  backend.add_website_login(*bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+
+          # Giving a name already on the list a new password keeps the list at two people.
+          backend.add_website_login('ann', 'newpass')
+          settings = backend.website_settings()
+          assert backend.website_login_names(settings) == ['ann', 'bob'], settings['logins']
+          assert backend.verify_password(settings['logins'][0]['hash'], 'newpass')
+          assert not backend.verify_password(settings['logins'][0]['hash'], 'hunter2')
+          backend.add_website_login('ann', 'hunter2')
 
           settings = backend.website_settings()
           settings['redirects'] = [{'old': '/old.html', 'new': '/index.html'}]
@@ -1926,7 +2151,8 @@ jobs:
           server = backend.WebsiteServer()
           server.start(site, 8766, print)
           assert server.running and server.host == ''
-          for kwargs in ({}, {'name': 'ann', 'password': 'wrong'}):
+          for kwargs in ({}, {'name': 'ann', 'password': 'wrong'},
+                         {'name': 'mallory', 'password': 'hunter2'}):
               try:
                   fetch('/', **kwargs)
                   raise AssertionError('expected 401 for %r' % (kwargs,))
@@ -1935,6 +2161,7 @@ jobs:
                   assert 'Basic realm' in exc.headers['WWW-Authenticate'], exc.headers
           answer = fetch('/', 'ann', 'hunter2')
           assert answer.read() == b'hello lock down'
+          assert fetch('/', 'bob', 's3cret!').read() == b'hello lock down'
           assert answer.headers['X-Content-Type-Options'] == 'nosniff'
           assert answer.headers['X-Frame-Options'] == 'SAMEORIGIN'
           assert answer.headers['Referrer-Policy'] == 'no-referrer'
@@ -1948,6 +2175,14 @@ jobs:
               assert exc.code == 404, exc.code
               assert exc.read() == b'<h1>Custom missing page</h1>'
               assert exc.headers['Content-Type'].startswith('text/html'), exc.headers
+          os.remove(os.path.join(site, '404.html'))
+          try:
+              fetch('/missing-without-custom-page', 'ann', 'hunter2')
+              raise AssertionError('expected fallback HTTP 404')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 404, exc.code
+              assert b'Error code: 404' in exc.read()
+          open(os.path.join(site, '404.html'), 'w').write('<h1>Custom missing page</h1>')
           try:
               fetch('/photos/', 'ann', 'hunter2')
               raise AssertionError('directory listings should be turned off')
@@ -1962,6 +2197,18 @@ jobs:
           assert not server.running
           server.start(site, 8766, print)
           assert fetch('/old.html', 'ann', 'hunter2').geturl().endswith('/404.html')
+          server.stop()
+
+          # Removing one person takes only that login away; the other still enters.
+          backend.remove_website_login('bob')
+          assert backend.website_login_names() == ['ann'], backend.website_login_names()
+          server.start(site, 8766, print)
+          try:
+              fetch('/', 'bob', 's3cret!')
+              raise AssertionError('expected 401 once bob is removed')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 401, exc.code
+          assert fetch('/', 'ann', 'hunter2').read() == b'hello lock down'
           server.stop()
 
           # Turning the checks off is remembered; the password stays a hash on disk.
@@ -2105,7 +2352,7 @@ jobs:
                       ('%s:%s' % credentials).encode()).decode())
               return urllib.request.urlopen(request)
 
-          backend.set_website_password('ann', 'hunter2')
+          backend.add_website_login('ann', 'hunter2')
           server.start(folder, 8766, lambda line: None)
           try:
               get('/')
@@ -4106,6 +4353,218 @@ jobs:
               pass
           print('website files ok')
           "
+
+      - name: Test uploading website files
+        run: |
+          python3 - <<'PY'
+          import os, tempfile, backend
+
+          work = tempfile.mkdtemp()
+          site = os.path.join(work, 'site')
+          os.makedirs(site)
+          first = os.path.join(work, 'first.txt')
+          second = os.path.join(work, 'second.txt')
+          open(first, 'w').write('first')
+          open(second, 'w').write('second')
+          copied = backend.copy_website_files([first, second], site)
+          assert set(copied['files']) == {'first.txt', 'second.txt'}, copied
+          assert open(os.path.join(site, 'first.txt')).read() == 'first'
+          assert open(os.path.join(site, 'second.txt')).read() == 'second'
+
+          # An existing file is identified before copying and stays untouched unless replaced.
+          open(first, 'w').write('replacement')
+          plan = backend.website_file_copy_plan([first], site)
+          assert plan['conflicts'] == ['first.txt'], plan
+          try:
+              backend.copy_website_files([first], site)
+              raise AssertionError('expected an existing file to require confirmation')
+          except FileExistsError:
+              pass
+          assert open(os.path.join(site, 'first.txt')).read() == 'first'
+          third = os.path.join(work, 'third.txt')
+          open(third, 'w').write('third')
+          plan = backend.website_file_copy_plan([first, third], site)
+          assert plan['conflicts'] == ['first.txt'], plan
+          open(os.path.join(site, 'third.txt'), 'w').write('arrived after confirmation')
+          try:
+              backend.copy_website_files(
+                  [first, third], site, replace=True,
+                  confirmed_conflicts=plan['conflicts'])
+              raise AssertionError('a new conflict must not be replaced without confirmation')
+          except FileExistsError:
+              pass
+          assert open(os.path.join(site, 'first.txt')).read() == 'first'
+          assert open(os.path.join(site, 'third.txt')).read() == 'arrived after confirmation'
+          os.remove(os.path.join(site, 'third.txt'))
+          replaced = backend.copy_website_files(
+              [first], site, replace=True, confirmed_conflicts=plan['conflicts'])
+          assert replaced['replaced'] == ['first.txt'], replaced
+          assert open(os.path.join(site, 'first.txt')).read() == 'replacement'
+
+          # A selected folder keeps its name, nested layout and empty directories.
+          gallery = os.path.join(work, 'gallery')
+          os.makedirs(os.path.join(gallery, 'photos', 'empty'))
+          open(os.path.join(gallery, 'index.html'), 'w').write('gallery')
+          open(os.path.join(gallery, 'photos', 'picture.png'), 'wb').write(b'picture')
+          folder_result = backend.copy_website_files([gallery], site)
+          assert set(folder_result['files']) == {
+              os.path.join('gallery', 'index.html'),
+              os.path.join('gallery', 'photos', 'picture.png')}, folder_result
+          assert os.path.isdir(os.path.join(site, 'gallery', 'photos', 'empty'))
+          assert open(os.path.join(site, 'gallery', 'photos', 'picture.png'), 'rb').read() == b'picture'
+
+          # Both traversal attempts and symlinked destinations outside the website are refused.
+          try:
+              backend._website_copy_target(site, '../outside.txt')
+              raise AssertionError('expected an outside destination to be refused')
+          except ValueError:
+              pass
+          outside = os.path.join(work, 'outside')
+          os.makedirs(outside)
+          blocked_source = os.path.join(work, 'blocked')
+          os.makedirs(os.path.join(blocked_source, 'subdir'))
+          open(os.path.join(blocked_source, 'subdir', 'payload.txt'), 'w').write('blocked')
+          os.makedirs(os.path.join(site, 'blocked'))
+          os.symlink(outside, os.path.join(site, 'blocked', 'subdir'))
+          try:
+              backend.website_file_copy_plan([blocked_source], site)
+              raise AssertionError('expected a symlinked outside destination to be refused')
+          except ValueError:
+              pass
+          assert not os.path.exists(os.path.join(outside, 'payload.txt'))
+          print('website file uploads ok')
+          PY
+
+      - name: Test checking the website for broken links
+        run: |
+          xvfb-run -a python3 - <<'PY'
+          import os, tempfile, time, m73mz, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.AUTOSTART_DIR = os.path.join(work, 'autostart')
+          backend.latest_release = lambda emit=None, etag='': {
+              'version': '1.0.0', 'date': '', 'page': '', 'deb_url': '', 'deb_name': ''}
+
+          site = os.path.join(work, 'site')
+          os.makedirs(os.path.join(site, 'sub'))
+          os.makedirs(os.path.join(site, 'images'))
+          open(os.path.join(site, 'images', 'logo.png'), 'wb').write(b'png')
+          open(os.path.join(site, 'index.html'), 'w').write(
+              '<html><body>'
+              '<a href="sub/page.html?x=1#top">About</a>'
+              '<a href="/index.html">Home</a>'
+              '<a href="https://example.com/away">Away</a>'
+              '<a href="mailto:me@example.com">Mail</a>'
+              '<a href="#top">Top</a>'
+              '<img src="images/logo.png">'
+              '<img src="images/missing.png">'
+              '<a href="/old/page.html">Old</a>'
+              '<img src="images/missing.png">'
+              '</body></html>')
+          open(os.path.join(site, 'sub', 'page.html'), 'w').write(
+              '<a href="../index.html">Home</a>'
+              '<img src="../images/logo.png">'
+              '<a href="../../outside.html">Outside</a>'
+              '<a href="nowhere.html">Nowhere</a>')
+
+          report = backend.website_link_check(site)
+          assert report['exists'] is True, report
+          assert report['has_index'] is True, report
+          assert report['index_page'] == 'index.html', report
+          assert report['pages'] == ['index.html', 'sub/page.html'], report['pages']
+          assert report['missing'] == [
+              {'page': 'index.html', 'target': 'images/missing.png'},
+              {'page': 'index.html', 'target': '/old/page.html'},
+              {'page': 'sub/page.html', 'target': '../../outside.html'},
+              {'page': 'sub/page.html', 'target': 'nowhere.html'},
+          ], report['missing']
+          words = backend.describe_website_check(report)
+          assert 'index page' in words, words
+          assert '4 links or pictures' in words, words
+          assert 'All good' not in words, words
+
+          # Everything links: a clear all-good message and all pages listed.
+          clean = os.path.join(work, 'clean')
+          os.makedirs(os.path.join(clean, 'img'))
+          open(os.path.join(clean, 'img', 'dot.png'), 'wb').write(b'x')
+          open(os.path.join(clean, 'index.html'), 'w').write(
+              '<a href="about.html">About</a><img src="/img/dot.png">'
+              '<a href="https://example.org">Out</a>')
+          open(os.path.join(clean, 'about.html'), 'w').write('<a href="index.html">Back</a>')
+          report = backend.website_link_check(clean)
+          assert report['pages'] == ['about.html', 'index.html'], report
+          assert report['missing'] == [], report
+          words = backend.describe_website_check(report)
+          assert 'All good' in words, words
+          assert 'every link and picture points to a file that exists' in words, words
+
+          # Without an index page it says so; the pages are still listed.
+          bare = tempfile.mkdtemp()
+          open(os.path.join(bare, 'about.html'), 'w').write('<p>About</p>')
+          report = backend.website_link_check(bare)
+          assert report['has_index'] is False and report['index_page'] == '', report
+          assert report['pages'] == ['about.html'], report
+          assert report['missing'] == [], report
+          words = backend.describe_website_check(report)
+          assert 'no index.html' in words.lower(), words
+          assert 'All good' not in words, words
+
+          # A folder that does not exist yet, and one with no pages, are said plainly.
+          absent = backend.website_link_check(os.path.join(work, 'nope'))
+          assert absent['exists'] is False, absent
+          assert absent['pages'] == [] and absent['missing'] == [], absent
+          assert 'does not exist' in backend.describe_website_check(absent), absent
+          empty = tempfile.mkdtemp()
+          empty_report = backend.website_link_check(empty)
+          assert empty_report['pages'] == [], empty_report
+          assert 'No HTML pages' in backend.describe_website_check(empty_report)
+
+          # Checking changes nothing in the folder.
+          before = sorted((root, sorted(dirs), sorted(files))
+                          for root, dirs, files in os.walk(site))
+          backend.website_link_check(site)
+          after = sorted((root, sorted(dirs), sorted(files))
+                         for root, dirs, files in os.walk(site))
+          assert before == after, (before, after)
+
+          # The My website page has the button; pressing it lists pages and missing files.
+          app = m73mz.App()
+          page = app.pages['website']
+          panel = page.site_check
+          assert panel.check_btn.cget('text') == 'Check my website'
+          page.folder_var.set(site)
+          panel.check()
+          deadline = time.time() + 5
+          while panel._job is not None and time.time() < deadline:
+              app.update()
+              time.sleep(0.02)
+          assert panel._job is None, 'the check should finish'
+          assert '4 links or pictures' in panel.summary_var.get(), panel.summary_var.get()
+          listed = [panel.pages.item(iid, 'values')[0]
+                    for iid in panel.pages.get_children()]
+          assert listed == ['index.html', 'sub/page.html'], listed
+          rows = [panel.missing.item(iid, 'values')
+                  for iid in panel.missing.get_children()]
+          assert ('index.html', 'images/missing.png') in rows, rows
+          assert ('sub/page.html', 'nowhere.html') in rows, rows
+          assert len(rows) == 4, rows
+
+          page.folder_var.set(clean)
+          panel.check()
+          deadline = time.time() + 5
+          while panel._job is not None and time.time() < deadline:
+              app.update()
+              time.sleep(0.02)
+          assert 'All good' in panel.summary_var.get(), panel.summary_var.get()
+          assert panel.summary.cget('bg') == m73mz.STATUS_COLORS['ok'][0], \
+              panel.summary.cget('bg')
+          assert panel.missing.get_children() == (), 'no missing files should be listed'
+          assert panel.missing_note_var.get() == 'No missing links or pictures were found.', \
+              panel.missing_note_var.get()
+          print('website link check ok')
+          app._on_close()
+          PY
 
       - name: Build package
         run: sh build-deb.sh

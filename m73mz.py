@@ -25,30 +25,48 @@ FONT = ("DejaVu Sans", 11)
 FONT_SMALL = ("DejaVu Sans", 10)
 FONT_BOLD = ("DejaVu Sans", 11, "bold")
 FONT_TINY = ("DejaVu Sans", 9, "bold")
-HEADING_FONT = ("DejaVu Sans", 21, "bold")
+HEADING_FONT = ("DejaVu Sans", 24, "bold")
 SECTION_FONT = ("DejaVu Sans", 13, "bold")
 BIG_BUTTON_FONT = ("DejaVu Sans", 12, "bold")
 
-BG = "#f5f7fb"
+BG = "#f4f6fb"
 CARD_BG = "#ffffff"
-BORDER = "#dfe5ef"
-SIDEBAR_BG = "#111a2b"
-SIDEBAR_TEXT = "#a9b7cc"
-SIDEBAR_HOVER = "#1b2740"
-SIDEBAR_ACTIVE = "#2563eb"
-SIDEBAR_MARK = "#93b4f8"
+BORDER = "#e2e7f0"
+LINE = "#cbd5e1"
+SIDEBAR_BG = "#0f172a"
+SIDEBAR_TEXT = "#9db0cb"
+SIDEBAR_HOVER = "#182338"
+SIDEBAR_ACTIVE = "#1d2c47"
+SIDEBAR_MARK = "#60a5fa"
+SIDEBAR_HEADING = "#667a96"
 TEXT = "#0f1b2d"
 MUTED = "#64748b"
 GREEN = "#067647"
 RED = "#b42318"
 AMBER = "#b54708"
 BLUE = "#2563eb"
+BLUE_DARK = "#1d4ed8"
+BLUE_SOFT = "#e8f0fe"
 
 STATUS_COLORS = {
-    "info": ("#f2f4f7", "#475467"),
-    "ok": ("#e7f7ee", GREEN),
-    "warn": ("#fef4e6", AMBER),
-    "bad": ("#fdeceb", RED),
+    "info": ("#f1f5f9", "#475569"),
+    "ok": ("#ecfdf3", GREEN),
+    "warn": ("#fff6e8", AMBER),
+    "bad": ("#fef2f2", RED),
+}
+
+STATUS_BORDERS = {
+    "info": "#dce4ee",
+    "ok": "#b7e4c7",
+    "warn": "#f3d7a8",
+    "bad": "#f2c4be",
+}
+
+STATUS_ACCENTS = {
+    "info": BLUE,
+    "ok": GREEN,
+    "warn": AMBER,
+    "bad": RED,
 }
 
 PADLOCK = (
@@ -118,46 +136,75 @@ def make_styles(root):
     style.configure("CardTitle.TLabel", background=CARD_BG, foreground=TEXT, font=SECTION_FONT)
     style.configure("RowTitle.TLabel", background=CARD_BG, foreground=TEXT, font=FONT_BOLD)
 
-    style.configure("TButton", font=FONT_BOLD, padding=(14, 7), background=CARD_BG,
-                    foreground=TEXT, bordercolor="#cbd5e1", relief="flat", borderwidth=1)
+    style.configure("TButton", font=FONT_BOLD, padding=(14, 8), background=CARD_BG,
+                    foreground=TEXT, bordercolor=LINE, relief="flat", borderwidth=1)
     style.map("TButton",
-              background=[("pressed", "#e2e8f0"), ("active", "#eef2f8"),
+              background=[("pressed", "#e2e8f0"), ("active", "#f1f5fb"),
                           ("disabled", "#f4f6fa")],
               foreground=[("disabled", "#98a2b3")])
     style.configure("Big.TButton", font=BIG_BUTTON_FONT, padding=(18, 10), background=CARD_BG,
-                    foreground=TEXT, bordercolor="#cbd5e1", relief="flat", borderwidth=1)
+                    foreground=TEXT, bordercolor=LINE, relief="flat", borderwidth=1)
     style.map("Big.TButton",
-              background=[("pressed", "#e2e8f0"), ("active", "#eef2f8"),
+              background=[("pressed", "#e2e8f0"), ("active", "#f1f5fb"),
                           ("disabled", "#f4f6fa")],
               foreground=[("disabled", "#98a2b3")])
     style.configure("Primary.TButton", font=BIG_BUTTON_FONT, padding=(20, 11),
                     background=BLUE, foreground="#ffffff", bordercolor=BLUE,
                     relief="flat", borderwidth=1)
     style.map("Primary.TButton",
-              background=[("pressed", "#1e40af"), ("active", "#1d4ed8"),
+              background=[("pressed", "#1e40af"), ("active", BLUE_DARK),
                           ("disabled", "#bcd0f7")],
+              bordercolor=[("active", BLUE_DARK), ("disabled", "#bcd0f7")],
               foreground=[("disabled", "#f4f8ff")])
-    style.configure("Danger.TButton", font=FONT_BOLD, padding=(14, 7), background=CARD_BG,
+    style.configure("Danger.TButton", font=FONT_BOLD, padding=(14, 8), background=CARD_BG,
                     foreground=RED, bordercolor="#f0c2bd", relief="flat", borderwidth=1)
-    style.map("Danger.TButton", background=[("active", "#fdeceb")])
+    style.map("Danger.TButton",
+              background=[("pressed", "#fbe3e1"), ("active", "#fef2f2"),
+                          ("disabled", "#f8f4f4")],
+              foreground=[("disabled", "#c9a6a2")])
     style.configure("Ghost.TButton", font=FONT_SMALL, padding=(10, 6), background=BG,
                     foreground=MUTED, bordercolor=BG, relief="flat", borderwidth=0)
-    style.map("Ghost.TButton", background=[("active", "#e8edf6")],
+    style.map("Ghost.TButton", background=[("active", "#e7edf7")],
               foreground=[("active", TEXT)])
-    style.configure("TEntry", fieldbackground="#ffffff", bordercolor="#cbd5e1",
-                    padding=(7, 5))
+    style.configure("TEntry", fieldbackground="#ffffff", bordercolor=LINE,
+                    lightcolor="#ffffff", darkcolor="#ffffff", padding=(8, 6))
     style.map("TEntry", bordercolor=[("focus", BLUE)])
     style.configure("TCombobox", fieldbackground="#ffffff", background=CARD_BG,
-                    foreground=TEXT, padding=(6, 4))
-    style.configure("TCheckbutton", background=BG, foreground=TEXT)
-    style.configure("Treeview", font=FONT_SMALL, rowheight=27, background=CARD_BG,
-                    fieldbackground=CARD_BG, foreground=TEXT, bordercolor=BORDER)
-    style.configure("Treeview.Heading", font=("DejaVu Sans", 10, "bold"),
-                    background="#eef2f8", foreground=TEXT, relief="flat")
+                    foreground=TEXT, bordercolor=LINE, lightcolor="#ffffff",
+                    darkcolor="#ffffff", padding=(7, 5))
+    style.map("TCombobox",
+              fieldbackground=[("readonly", "#ffffff")],
+              selectbackground=[("readonly", "#ffffff")],
+              selectforeground=[("readonly", TEXT)],
+              bordercolor=[("focus", BLUE)])
+    style.configure("TCheckbutton", background=BG, foreground=TEXT, font=FONT,
+                    padding=(2, 3))
+    style.map("TCheckbutton", background=[("active", BG)], foreground=[("active", TEXT)])
+    style.configure("Treeview", font=FONT_SMALL, rowheight=30, background=CARD_BG,
+                    fieldbackground=CARD_BG, foreground=TEXT, bordercolor=BORDER,
+                    borderwidth=0)
+    style.configure("Treeview.Heading", font=("DejaVu Sans", 9, "bold"),
+                    background="#f5f7fb", foreground=MUTED, relief="flat",
+                    borderwidth=0, padding=(8, 6))
+    style.map("Treeview.Heading", background=[("active", "#eef2f8")])
     style.map("Treeview", background=[("selected", "#dbeafe")],
               foreground=[("selected", TEXT)])
-    style.configure("Card.TCheckbutton", background=CARD_BG, foreground=TEXT, font=FONT)
-    style.map("Card.TCheckbutton", background=[("active", CARD_BG)])
+    style.configure("Card.TCheckbutton", background=CARD_BG, foreground=TEXT, font=FONT,
+                    padding=(2, 3))
+    style.map("Card.TCheckbutton", background=[("active", CARD_BG)],
+              foreground=[("active", TEXT)])
+    style.configure("Vertical.TScrollbar", background="#c8d3e3", troughcolor=BG,
+                    bordercolor=BG, arrowcolor=MUTED, lightcolor="#c8d3e3",
+                    darkcolor="#c8d3e3", relief="flat", borderwidth=0, arrowsize=12)
+    style.map("Vertical.TScrollbar", background=[("active", "#9aabc2")])
+    style.configure("Horizontal.TScrollbar", background="#c8d3e3", troughcolor=BG,
+                    bordercolor=BG, arrowcolor=MUTED, lightcolor="#c8d3e3",
+                    darkcolor="#c8d3e3", relief="flat", borderwidth=0, arrowsize=12)
+    style.map("Horizontal.TScrollbar", background=[("active", "#9aabc2")])
+    style.configure("Dark.Vertical.TScrollbar", background="#243044", troughcolor="#0b1220",
+                    bordercolor="#0b1220", arrowcolor="#8fa3bd", lightcolor="#243044",
+                    darkcolor="#243044", relief="flat", borderwidth=0, arrowsize=12)
+    style.map("Dark.Vertical.TScrollbar", background=[("active", "#334155")])
 
 
 class LogView(ttk.Frame):
@@ -166,12 +213,14 @@ class LogView(ttk.Frame):
     def __init__(self, master):
         super().__init__(master)
         self.text = tk.Text(
-            self, wrap="word", state="disabled", relief="flat", padx=12, pady=10,
-            bg="#0f172a", fg="#d5dfee", insertbackground="#d5dfee",
-            selectbackground="#2563eb", selectforeground="#ffffff",
+            self, wrap="word", state="disabled", relief="flat", padx=14, pady=12,
+            bg="#0b1220", fg="#cbd5e1", insertbackground="#cbd5e1",
+            selectbackground=BLUE, selectforeground="#ffffff",
+            highlightthickness=1, highlightbackground="#1e293b",
             font=tkfont.nametofont("TkFixedFont"), height=12,
         )
-        scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
+        scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview,
+                               style="Dark.Vertical.TScrollbar")
         self.text.configure(yscrollcommand=scroll.set)
         self.text.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
@@ -291,8 +340,8 @@ class PageLinks(tk.Frame):
         self.links = {}
         for key, label in entries:
             link = tk.Label(self, text=label, font=FONT_SMALL, bg=BG, fg=BLUE, cursor="hand2",
-                            padx=10, pady=3)
-            link.pack(side="left", padx=(0, 4))
+                            padx=11, pady=4)
+            link.pack(side="left", padx=(0, 6))
             link.bind("<Button-1>", lambda _event, k=key: self.command(k))
             link.bind("<Enter>", lambda _event, k=key: self._hover(k, True))
             link.bind("<Leave>", lambda _event, k=key: self._hover(k, False))
@@ -302,30 +351,31 @@ class PageLinks(tk.Frame):
     def _hover(self, key, over):
         if key == self.current:
             return
-        self.links[key].configure(fg=TEXT if over else BLUE)
+        self.links[key].configure(bg="#eef4ff" if over else BG,
+                                  fg=BLUE_DARK if over else BLUE)
 
     def set_active(self, key):
         """Mark the page the user is on, so the row says where they are."""
         self.current = key
         for link_key, link in self.links.items():
             if link_key == key:
-                link.configure(bg=BLUE, fg="#ffffff")
+                link.configure(bg=BLUE, fg="#ffffff", font=FONT_BOLD)
             else:
-                link.configure(bg=BG, fg=BLUE)
+                link.configure(bg=BG, fg=BLUE, font=FONT_SMALL)
 
 
 class BasePage(ttk.Frame):
     """A page with a heading, a status line, and the command log hidden behind a button."""
 
     def __init__(self, master, app, title, subtitle, links=None):
-        super().__init__(master, padding=(34, 26, 34, 22))
+        super().__init__(master, padding=(36, 28, 36, 24))
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(5, weight=1)
 
         ttk.Label(self, text=title, style="Heading.TLabel").grid(row=0, column=0, sticky="w")
         heading = ttk.Frame(self)
-        heading.grid(row=1, column=0, sticky="w", pady=(6, 18))
+        heading.grid(row=1, column=0, sticky="w", pady=(7, 20))
         ttk.Label(heading, text=subtitle, style="Sub.TLabel", wraplength=820,
                   justify="left").pack(anchor="w")
         self.page_links = None
@@ -342,9 +392,9 @@ class BasePage(ttk.Frame):
         self.status_var = tk.StringVar(value="")
         self.status_label = tk.Label(
             self, textvariable=self.status_var, font=FONT_BOLD, anchor="w", justify="left",
-            wraplength=820, padx=16, pady=12, bg=STATUS_COLORS["info"][0], fg=TEXT,
-            highlightthickness=1, highlightbackground=BORDER)
-        self.status_label.grid(row=3, column=0, sticky="ew", pady=(18, 10))
+            wraplength=840, padx=18, pady=13, bg=STATUS_COLORS["info"][0], fg=TEXT,
+            highlightthickness=1, highlightbackground=STATUS_BORDERS["info"])
+        self.status_label.grid(row=3, column=0, sticky="ew", pady=(20, 10))
         self.status_label.grid_remove()
 
         self.details_btn = ttk.Button(self, text="Show technical details", style="Ghost.TButton",
@@ -360,7 +410,8 @@ class BasePage(ttk.Frame):
 
     def set_status(self, text, kind="info", lock=False):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.status_label.configure(bg=bg, fg=fg)
+        edge = STATUS_BORDERS.get(kind, STATUS_BORDERS["info"])
+        self.status_label.configure(bg=bg, fg=fg, highlightbackground=edge)
         if lock:
             self._lock_icon = padlock_image(bg, fg)
             self.status_label.configure(image=self._lock_icon, compound="left")
@@ -681,7 +732,7 @@ class HomePage(ttk.Frame):
     """Friendly dashboard: how protected this computer is, and a button for every job."""
 
     def __init__(self, master, app):
-        super().__init__(master, padding=(34, 26, 34, 22))
+        super().__init__(master, padding=(36, 28, 36, 24))
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -694,20 +745,22 @@ class HomePage(ttk.Frame):
         ttk.Label(page, text="Your computer", style="Heading.TLabel").grid(row=0, column=0,
                                                                            sticky="w")
         ttk.Label(page, text="Everything this app can do, with a button for each job.",
-                  style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 18))
+                  style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=(7, 20))
 
         hero = tk.Frame(page, bg=CARD_BG, highlightthickness=1, highlightbackground=BORDER)
         hero.grid(row=2, column=0, sticky="ew")
-        hero.columnconfigure(0, weight=1)
+        hero.columnconfigure(1, weight=1)
+        self.hero_bar = tk.Frame(hero, bg=BLUE, width=5)
+        self.hero_bar.grid(row=0, column=0, sticky="ns")
         inner = tk.Frame(hero, bg=CARD_BG)
-        inner.grid(row=0, column=0, sticky="ew", padx=26, pady=22)
+        inner.grid(row=0, column=1, sticky="ew", padx=26, pady=24)
         inner.columnconfigure(0, weight=1)
 
         self.pill = tk.Label(inner, text="Checking this computer…", font=FONT_TINY,
                              bg=STATUS_COLORS["info"][0], fg=STATUS_COLORS["info"][1],
                              padx=12, pady=5)
         self.pill.grid(row=0, column=0, sticky="w")
-        self.banner = tk.Label(inner, text="", font=("DejaVu Sans", 18, "bold"), bg=CARD_BG,
+        self.banner = tk.Label(inner, text="", font=("DejaVu Sans", 20, "bold"), bg=CARD_BG,
                                fg=TEXT, anchor="w", justify="left", wraplength=760)
         self.banner.grid(row=1, column=0, sticky="w", pady=(12, 6))
         self.note = tk.Label(inner, text="", font=FONT, bg=CARD_BG, fg=MUTED, anchor="w",
@@ -728,7 +781,7 @@ class HomePage(ttk.Frame):
         self._build_get_started(page)
 
         tiles = ttk.Frame(page)
-        tiles.grid(row=4, column=0, sticky="nsew", pady=(18, 0))
+        tiles.grid(row=4, column=0, sticky="nsew", pady=(20, 0))
         for column in (0, 1, 2):
             tiles.columnconfigure(column, weight=1, uniform="tile")
         tiles.rowconfigure(0, weight=1)
@@ -824,22 +877,23 @@ class HomePage(ttk.Frame):
         self._auto_running = False
 
     def _card(self, parent, row, col, title, description, button_text, page_key):
-        card = ttk.Frame(parent, style="Card.TFrame", padding=18)
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(20, 18))
         card.grid(row=row, column=col, sticky="nsew",
-                  padx=(0, 12) if col < 2 else (0, 0), pady=(0, 12))
+                  padx=(0, 14) if col < 2 else (0, 0), pady=(0, 14))
         card.columnconfigure(0, weight=1)
         title_label = ttk.Label(card, text=title, style="CardTitle.TLabel")
         title_label.grid(row=0, column=0, sticky="w")
-        badge = tk.Label(card, text="", font=FONT_TINY, padx=10, pady=4)
+        badge = tk.Label(card, text="", font=FONT_TINY, padx=11, pady=4)
         badge.grid(row=0, column=1, sticky="e")
         description_label = ttk.Label(card, text=description, style="CardMuted.TLabel",
-                                      wraplength=210, justify="left")
-        description_label.grid(row=1, column=0, columnspan=2, sticky="nw", pady=(10, 14))
+                                      wraplength=220, justify="left")
+        description_label.grid(row=1, column=0, columnspan=2, sticky="nw", pady=(10, 16))
         card.rowconfigure(2, weight=1)
         ttk.Button(card, text=button_text, style="Big.TButton",
                    command=lambda k=page_key: self.app.show_page(k)).grid(
             row=2, column=0, columnspan=2, sticky="w")
         for widget in (card, title_label, badge, description_label):
+            widget.configure(cursor="hand2")
             widget.bind("<Button-1>", lambda _event, k=page_key: self.app.show_page(k))
         return badge
 
@@ -850,6 +904,7 @@ class HomePage(ttk.Frame):
     def _set_pill(self, text, kind):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         self.pill.configure(text=text, bg=bg, fg=fg)
+        self.hero_bar.configure(bg=STATUS_ACCENTS.get(kind, BLUE))
 
     GET_STARTED = (
         ("virus_list", "Update the virus list", "antivirus", "Open virus scan"),
@@ -3416,6 +3471,131 @@ class WebsiteFilesPanel(ttk.Frame):
         self._say(f"“{item['name']}” was deleted.")
 
 
+class WebsiteCheckPanel(ttk.Frame):
+    """Checks the website's HTML pages for an index page and for links to missing files."""
+
+    def __init__(self, master, folder_getter):
+        super().__init__(master, style="Card.TFrame", padding=(18, 12))
+        self.folder_getter = folder_getter
+        self._job = None
+        self.columnconfigure(0, weight=1)
+        ttk.Label(self, text="Check my website", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.check_btn = ttk.Button(self, text="Check my website", command=self.check)
+        self.check_btn.grid(row=0, column=1, sticky="e", padx=(10, 0))
+
+        self.summary_var = tk.StringVar(
+            value="Press “Check my website” to look through your pages for missing links and "
+                  "pictures. Nothing in your folder is changed.")
+        self.summary = tk.Label(self, textvariable=self.summary_var, font=FONT, bg=CARD_BG,
+                                fg=TEXT, anchor="w", justify="left", wraplength=760)
+        self.summary.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
+        self.pages_title_var = tk.StringVar(value="")
+        self.pages_title = ttk.Label(self, textvariable=self.pages_title_var,
+                                     style="RowTitle.TLabel")
+        self.pages_title.grid(row=2, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        self.pages_title.grid_remove()
+        self.pages = ttk.Treeview(self, columns=("page",), show="headings", height=4,
+                                  selectmode="none")
+        self.pages.heading("page", text="Page")
+        self.pages.column("page", width=460, anchor="w")
+        self.pages.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.pages.grid_remove()
+
+        self.missing_title_var = tk.StringVar(value="")
+        self.missing_title = ttk.Label(self, textvariable=self.missing_title_var,
+                                       style="RowTitle.TLabel")
+        self.missing_title.grid(row=4, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        self.missing_title.grid_remove()
+        self.missing = ttk.Treeview(self, columns=("page", "target"), show="headings",
+                                    height=4, selectmode="none")
+        for column, heading, width in (("page", "Page", 220),
+                                        ("target", "Missing file", 360)):
+            self.missing.heading(column, text=heading)
+            self.missing.column(column, width=width, anchor="w")
+        self.missing.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.missing.grid_remove()
+
+        self.missing_note_var = tk.StringVar(value="")
+        self.missing_note = ttk.Label(self, textvariable=self.missing_note_var,
+                                      style="CardMuted.TLabel", wraplength=780, justify="left")
+        self.missing_note.grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.missing_note.grid_remove()
+
+    def _set_summary(self, text, kind):
+        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+        if kind == "ok" or kind == "warn":
+            self.summary.configure(bg=bg, fg=fg, padx=10, pady=8)
+        else:
+            self.summary.configure(bg=CARD_BG, fg=TEXT, padx=0, pady=0)
+        self.summary_var.set(text)
+
+    def check(self):
+        """Look through the selected website's HTML pages without changing anything."""
+        if self._job is not None:
+            return
+        self._set_summary(f"Checking {self.folder_getter()}…", "info")
+        job = Job(self, QuietLog(), [self.check_btn],
+                  lambda emit: be.website_link_check(self.folder_getter()),
+                  on_finish=self._show, on_error=self._failed)
+        self._job = job
+        job.start()
+
+    def _show(self, report):
+        self._job = None
+        self.pages.delete(*self.pages.get_children())
+        self.missing.delete(*self.missing.get_children())
+        pages = report["pages"]
+        missing = report["missing"]
+        if report["has_index"] and not missing:
+            kind = "ok"
+        else:
+            kind = "warn"
+        self._set_summary(be.describe_website_check(report), kind)
+
+        if pages:
+            self.pages_title_var.set(f"Pages found ({len(pages)})")
+            for page in pages:
+                self.pages.insert("", "end", values=(page,))
+            self.pages.configure(height=min(6, max(1, len(pages))))
+            self.pages_title.grid()
+            self.pages.grid()
+        else:
+            self.pages_title.grid_remove()
+            self.pages.grid_remove()
+
+        if missing:
+            self.missing_title_var.set(
+                "Links and pictures pointing to files that do not exist:")
+            for item in missing:
+                self.missing.insert("", "end", values=(item["page"], item["target"]))
+            self.missing.configure(height=min(6, max(1, len(missing))))
+            self.missing_title.grid()
+            self.missing.grid()
+            self.missing_note_var.set(
+                "Visitors will see an error or a missing picture where these are on the page.")
+            self.missing_note.grid()
+        elif pages:
+            self.missing_title.grid_remove()
+            self.missing.grid_remove()
+            self.missing_note_var.set("No missing links or pictures were found.")
+            self.missing_note.grid()
+        else:
+            self.missing_title.grid_remove()
+            self.missing.grid_remove()
+            self.missing_note.grid_remove()
+
+    def _failed(self, exc):
+        self._job = None
+        self.pages_title.grid_remove()
+        self.pages.grid_remove()
+        self.missing_title.grid_remove()
+        self.missing.grid_remove()
+        self.missing_note.grid_remove()
+        self._set_summary(f"The website could not be checked: {exc}", "warn")
+
+
 class WebsitePage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "My website",
@@ -3514,24 +3694,39 @@ class WebsitePage(BasePage):
                             command=self._save_lock_options).grid(
                 row=2 + offset, column=0, sticky="w")
 
-        password_row = ttk.Frame(lock_card, style="CardInner.TFrame")
-        password_row.grid(row=5, column=0, sticky="w", pady=(12, 0))
-        ttk.Label(password_row, text="Name:", style="Card.TLabel").grid(row=0, column=0)
-        self.user_var = tk.StringVar(value=(self.settings.get("auth") or {}).get("username", ""))
-        ttk.Entry(password_row, textvariable=self.user_var, width=16).grid(
+        self._logins = []
+        people = ttk.Frame(lock_card, style="CardInner.TFrame")
+        people.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        people.columnconfigure(0, weight=1)
+        ttk.Label(people, text="People who may enter:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w")
+        self.people_list = tk.Listbox(people, height=3, width=30, font=FONT,
+                                       activestyle="none", exportselection=False)
+        self.people_list.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.people_list.bind("<<ListboxSelect>>",
+                              lambda _event: self._update_people_buttons())
+        self.people_note = tk.Label(people, text="", font=FONT_SMALL, bg=CARD_BG, fg=MUTED,
+                                     anchor="w", justify="left", wraplength=760)
+        self.people_note.grid(row=2, column=0, sticky="w", pady=(6, 0))
+
+        add_row = ttk.Frame(people, style="CardInner.TFrame")
+        add_row.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(add_row, text="Name:", style="Card.TLabel").grid(row=0, column=0)
+        self.user_var = tk.StringVar(value="")
+        ttk.Entry(add_row, textvariable=self.user_var, width=16).grid(
             row=0, column=1, padx=(8, 14))
-        ttk.Label(password_row, text="Password:", style="Card.TLabel").grid(row=0, column=2)
+        ttk.Label(add_row, text="Password:", style="Card.TLabel").grid(row=0, column=2)
         self.password_var = tk.StringVar(value="")
-        self.password_entry = ttk.Entry(password_row, textvariable=self.password_var, width=18,
+        self.password_entry = ttk.Entry(add_row, textvariable=self.password_var, width=18,
                                         show="•")
         self.password_entry.grid(row=0, column=3, padx=(8, 14))
-        self.password_entry.bind("<Return>", lambda _event: self.set_password())
-        self.set_password_btn = ttk.Button(password_row, text="Set password",
-                                           command=self.set_password)
+        self.password_entry.bind("<Return>", lambda _event: self.add_login())
+        self.set_password_btn = ttk.Button(add_row, text="Add this person",
+                                           command=self.add_login)
         self.set_password_btn.grid(row=0, column=4)
-        self.clear_password_btn = ttk.Button(password_row, text="Remove password",
-                                             command=self.clear_password)
-        self.clear_password_btn.grid(row=0, column=5, padx=(8, 0))
+        self.remove_login_btn = ttk.Button(add_row, text="Remove chosen person",
+                                           command=self.remove_login, state="disabled")
+        self.remove_login_btn.grid(row=0, column=5, padx=(8, 0))
 
         ttk.Label(lock_card,
                   text="These options apply the next time you press “Start showing my website”. "
@@ -3606,10 +3801,40 @@ class WebsitePage(BasePage):
         self.site_visits.grid(row=13, column=0, sticky="ew", pady=(16, 0))
         self.files = WebsiteFilesPanel(self.body, self._site_folder, self.set_status)
         self.files.grid(row=14, column=0, sticky="ew", pady=(16, 0))
+        self.site_check = WebsiteCheckPanel(self.body, self._site_folder)
+        self.site_check.grid(row=15, column=0, sticky="ew", pady=(16, 0))
         self.folder_var.trace_add("write", lambda *_args: self.files.refresh())
 
+        service_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
+        service_card.grid(row=16, column=0, sticky="ew", pady=(14, 0))
+        service_card.columnconfigure(0, weight=1)
+        ttk.Label(service_card, text="Keep the website running on its own",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.service_var = tk.StringVar(value="")
+        ttk.Label(service_card, textvariable=self.service_var, style="Card.TLabel",
+                  wraplength=760, justify="left").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        service_buttons = ttk.Frame(service_card, style="CardInner.TFrame")
+        service_buttons.grid(row=2, column=0, sticky="w", pady=(12, 0))
+        self.service_install_btn = ttk.Button(service_buttons, text="Install the service",
+                                              style="Big.TButton",
+                                              command=self.install_service)
+        self.service_install_btn.grid(row=0, column=0)
+        self.service_remove_btn = ttk.Button(service_buttons, text="Remove the service",
+                                             command=self.remove_service, state="disabled")
+        self.service_remove_btn.grid(row=0, column=1, padx=(10, 0))
+        self.service_refresh_btn = ttk.Button(service_buttons, text="Refresh",
+                                              command=self.refresh_service)
+        self.service_refresh_btn.grid(row=0, column=2, padx=(10, 0))
+        ttk.Label(service_card,
+                  text="The website has to be stopped from this page (press “Stop”) before the "
+                       "service can be removed.",
+                  style="CardMuted.TLabel", wraplength=760, justify="left").grid(
+            row=3, column=0, sticky="w", pady=(10, 0))
+
+        self._service_state = be.website_service_state()
         self._refresh_lock_summary()
         self._show_stopped_status()
+        self.refresh_service()
         self.after(150, self._drain)
 
     def _site_folder(self):
@@ -3621,6 +3846,7 @@ class WebsitePage(BasePage):
         self.visitors.refresh()
         self.site_visits.refresh()
         self.files.refresh()
+        self.refresh_service()
 
     def _open_backups(self):
         self.app.show_page("backups")
@@ -3632,8 +3858,99 @@ class WebsitePage(BasePage):
         if chosen:
             self.folder_var.set(chosen)
 
+    def add_files(self):
+        initial = self._site_folder()
+        if not os.path.isdir(initial):
+            initial = os.path.expanduser("~")
+        chosen = filedialog.askopenfilenames(
+            parent=self, initialdir=initial, title="Choose files to add to your website")
+        if chosen:
+            self._add_website_sources(chosen)
+
+    def add_folder(self):
+        initial = self._site_folder()
+        if not os.path.isdir(initial):
+            initial = os.path.expanduser("~")
+        chosen = filedialog.askdirectory(
+            parent=self, initialdir=initial, title="Choose a folder to add to your website")
+        if chosen:
+            self._add_website_sources((chosen,))
+
+    def _website_upload_buttons(self):
+        return [self.add_files_btn, self.add_folder_btn, self.folder_entry, self.browse_btn]
+
+    def _add_website_sources(self, sources):
+        sources = tuple(sources)
+        website_folder = self._site_folder()
+        self.set_status("Checking the selected files and folders…", "info")
+        Job(
+            self, QuietLog(), self._website_upload_buttons(),
+            lambda _emit: be.website_file_copy_plan(sources, website_folder),
+            on_finish=lambda plan: self._website_upload_plan_ready(
+                plan, sources, website_folder),
+            on_error=self._website_upload_plan_failed,
+        ).start()
+
+    def _website_upload_plan_ready(self, plan, sources, website_folder):
+        conflicts = plan.get("conflicts", [])
+        replace = False
+        if conflicts:
+            listed = "\n".join(f"• {name}" for name in conflicts)
+            if not messagebox.askyesno(
+                    "Replace existing website files?",
+                    "These files are already in your website folder:\n\n"
+                    f"{listed}\n\nReplace them with the selected files?", parent=self):
+                self.set_status("Nothing was copied. Existing files were left unchanged.", "info")
+                return
+            replace = True
+
+        self.log.clear()
+        self.set_status(f"Copying the selected items into {website_folder}…", "info")
+        Job(
+            self, self.log, self._website_upload_buttons(),
+            lambda emit: be.copy_website_files(
+                sources, website_folder, replace=replace, emit=emit,
+                confirmed_conflicts=conflicts),
+            on_finish=lambda result: self._website_upload_done(result, website_folder),
+            on_error=self._website_upload_failed,
+        ).start()
+
+    def _website_upload_done(self, result, website_folder):
+        self.files.refresh()
+        copied = result.get("files", [])
+        replaced = result.get("replaced", [])
+        if not copied:
+            names = result.get("source_names", [])
+            folders = ", ".join(f"“{name}”" for name in names)
+            self.set_status(
+                f"Added {folders or 'the selected folder'} to {website_folder}; it contains no files.",
+                "ok")
+            return
+
+        file_word = "file" if len(copied) == 1 else "files"
+        summary = f"Copied {len(copied)} {file_word} into {website_folder}"
+        if replaced:
+            replacement_word = "file" if len(replaced) == 1 else "files"
+            summary += f" (replaced {len(replaced)} existing {replacement_word})"
+        summary += ":\n" + "\n".join(f"• {path}" for path in copied)
+        self.set_status(summary, "ok")
+
+    def _website_upload_plan_failed(self, exc):
+        self.files.refresh()
+        self.set_status(f"The selected files were not copied: {exc}", "warn")
+
+    def _website_upload_failed(self, exc):
+        self.files.refresh()
+        self.set_status(
+            f"The copy did not finish: {exc}. Some files may already have been copied; "
+            "the Files list has been refreshed.", "bad")
+
     def start(self):
         if self.server.running:
+            return
+        if self._service_state == "running":
+            self.set_status("Your website is already running by itself (the background service). "
+                            "Press “Stop” to stop it.", "info")
             return
         self.log.clear()
         folder = self.folder_var.get().strip() or "~"
@@ -3671,6 +3988,9 @@ class WebsitePage(BasePage):
         self.app.findings["website"] = "on"
 
     def stop(self):
+        if self._service_state == "running" and not self.server.running:
+            self._stop_service_site()
+            return
         if self.tunnel.running:
             self.stop_sharing()
         self.server.stop()
@@ -3681,6 +4001,99 @@ class WebsitePage(BasePage):
         self._show_stopped_status()
         self.log.append("Website stopped.")
         self.app.findings["website"] = "off"
+        self.refresh_service()
+
+    # ------------------------------------------- keep the website running on its own
+
+    def _serving(self):
+        """Whether your website can be opened now: from this page, or by the service."""
+        return self.server.running or self._service_state == "running"
+
+    def refresh_service(self):
+        """Read whether the background service is set up and running, and say so in plain words."""
+        self._service_state = be.website_service_state()
+        info = be.website_service_info() if self._service_state != "not installed" else None
+        port = f" for port {info['port']}" if info else ""
+        if self._service_state == "not installed":
+            self.service_var.set(
+                "No background service is set up yet. Press “Install the service” to show this "
+                "website by itself after the computer starts, and to start it again if it "
+                "stops unexpectedly.")
+        elif self._service_state == "running":
+            self.service_var.set(f"The background service is set up{port} and your website is "
+                                 "running.")
+        else:
+            self.service_var.set(f"The background service is set up{port}, but your website is "
+                                 "stopped.")
+        self._set_running(self.server.running)
+        if self._service_state == "running" and not self.server.running:
+            self.start_btn.state(["disabled"])
+            self.stop_btn.state(["!disabled"])
+        self.service_remove_btn.state(
+            ["!disabled"] if self._service_state != "not installed" and not self._serving()
+            else ["disabled"])
+        self.app.findings["website"] = "on" if self._serving() else "off"
+
+    def install_service(self):
+        if self._serving():
+            self.set_status("Stop the website first (press “Stop”), then install the service.",
+                            "warn")
+            return
+        folder = self._site_folder()
+        port = self.port_var.get().strip()
+        self.run_job(lambda emit: be.install_website_service(folder, port, emit), [],
+                     "Setting up the background service… Please wait.",
+                     on_finish=self._service_installed,
+                     on_error=self._service_install_failed)
+
+    def _service_installed(self, _result):
+        self.refresh_service()
+        self.set_status("The background service is set up and your website is running. It starts "
+                        "again by itself when the computer starts.", "ok")
+        self.after(3000, self.refresh_service)
+
+    def remove_service(self):
+        if self._serving():
+            self.set_status("Stop the website first (press “Stop”), then remove the service.",
+                            "warn")
+            return
+        if not messagebox.askyesno(
+                "Remove the background service?",
+                "Remove the background service?\n\n"
+                "Your website then only runs when you press “Start showing my website” here. "
+                "Your web pages folder and lock down settings stay as they are."):
+            return
+        self.set_status("Removing the background service… Please wait.", "info")
+        Job(self, self.log, [], be.remove_website_service,
+            on_finish=self._service_removed, on_error=self._service_remove_failed).start()
+
+    def _service_removed(self, _result):
+        self.refresh_service()
+        self.set_status("The background service is removed. Your website now starts only from "
+                        "this page.", "ok")
+
+    def _stop_service_site(self):
+        self.set_status("Stopping the website that runs by itself… Please wait.", "info")
+        Job(self, self.log, [], be.stop_website_service,
+            on_finish=self._service_site_stopped, on_error=self._service_stop_failed).start()
+
+    def _service_site_stopped(self, _result):
+        self.refresh_service()
+        self.log.append("Website stopped.")
+        self.set_status("Your website is stopped. Press “Start showing my website”, or install "
+                        "the service again to show it by itself.", "info")
+
+    def _service_install_failed(self, exc):
+        self.refresh_service()
+        self.set_status(f"The background service could not be set up: {exc}", "bad")
+
+    def _service_remove_failed(self, exc):
+        self.refresh_service()
+        self.set_status(f"The background service could not be removed: {exc}", "bad")
+
+    def _service_stop_failed(self, exc):
+        self.refresh_service()
+        self.set_status(f"The website could not be stopped: {exc}", "bad")
 
     def _site_host(self):
         """Where the site answers: the home-network address when it is locked to the network."""
@@ -3698,11 +4111,14 @@ class WebsitePage(BasePage):
             self.set_status("Your website is stopped.", "info")
 
     def _lock_doors(self):
-        """What actually keeps people out: a password, and the home-network-only option."""
+        """What actually keeps people out: the people on the list, and the home-network option."""
         parts = []
-        auth = self.settings.get("auth") or {}
-        if auth.get("username"):
-            parts.append(f"the name “{auth['username']}” and its password are asked for")
+        names = [entry["username"] for entry in self.settings.get("logins") or []]
+        if len(names) == 1:
+            parts.append(f"the name “{names[0]}” and its password are asked for")
+        elif names:
+            parts.append("the names " + ", ".join(f"“{name}”" for name in names)
+                         + " and their passwords are asked for")
         if self.settings.get("local_only"):
             parts.append("only this home network can open it")
         return parts
@@ -3722,16 +4138,41 @@ class WebsitePage(BasePage):
             text = "Locked: " + "; ".join(doors) + "."
         else:
             text = ("Not locked: anyone who can reach this computer can open your website. "
-                    "Set a name and password, or tick the home-network box.")
+                    "Add a name and password to the list, or tick the home-network box.")
         extras = self._lock_extras()
         if extras:
             text += " " + "; ".join(extras).capitalize() + "."
         return text
 
     def _refresh_lock_summary(self):
+        self._logins = list(self.settings.get("logins") or [])
         self.lock_var.set(self._lock_summary())
-        self.clear_password_btn.state(
-            ["!disabled"] if self.settings.get("auth") else ["disabled"])
+        self._show_people()
+
+    def _show_people(self):
+        """Show the names of the people who may enter, never the passwords."""
+        self.people_list.delete(0, "end")
+        for entry in self._logins:
+            self.people_list.insert("end", entry["username"])
+        if self._logins:
+            names = ", ".join(entry["username"] for entry in self._logins)
+            self.people_note.configure(
+                text=f"Can enter: {names}. Only the names are shown; the passwords are kept "
+                     "scrambled in the app's config.")
+        else:
+            self.people_note.configure(
+                text="Nobody is on the list yet: add a name and password to ask for them when "
+                     "the website is locked.")
+        self._update_people_buttons()
+
+    def _chosen_login(self):
+        selection = self.people_list.curselection()
+        if not selection or selection[0] >= len(self._logins):
+            return ""
+        return self._logins[selection[0]]["username"]
+
+    def _update_people_buttons(self):
+        self.remove_login_btn.state(["!disabled"] if self._chosen_login() else ["disabled"])
 
     def _lock_changed_status(self, message):
         self.set_status(message, "info", lock=be.website_is_protected(self._served_settings()))
@@ -3797,23 +4238,33 @@ class WebsitePage(BasePage):
         self._lock_changed_status("Redirect removed. Changes apply the next time you press "
                                   "“Start showing my website”.")
 
-    def set_password(self):
+    def add_login(self):
         try:
-            self.settings = be.set_website_password(self.user_var.get(), self.password_var.get())
+            self.settings = be.add_website_login(self.user_var.get(), self.password_var.get())
         except ValueError as exc:
             self.set_status(str(exc), "warn")
             return
+        name = " ".join(self.user_var.get().split())
         self.password_var.set("")
-        self.user_var.set(self.settings["auth"]["username"])
+        self.user_var.set("")
         self._refresh_lock_summary()
-        self._lock_changed_status(f"Saved. The site asks for the name “{self.user_var.get()}” "
-                                  "and that password the next time you start it.")
+        self._lock_changed_status(f"Saved. “{name}” may enter with that password the next time "
+                                  "you start the website.")
 
-    def clear_password(self):
-        self.settings = be.clear_website_password()
+    def remove_login(self):
+        name = self._chosen_login()
+        if not name:
+            self.set_status("Choose the person to remove from the list first.", "warn")
+            return
+        if not messagebox.askyesno(
+                "Remove this person?",
+                f"Remove “{name}” from the list of people who may enter?\n\n"
+                "Their password stops working the next time you start the website."):
+            return
+        self.settings = be.remove_website_login(name)
         self.password_var.set("")
         self._refresh_lock_summary()
-        self._lock_changed_status("The password is removed. Your website no longer asks for it.")
+        self._lock_changed_status(f"“{name}” is removed. That login no longer works.")
 
     def open_browser(self):
         if not self.server.running:
@@ -7034,30 +7485,40 @@ class App(tk.Tk):
         sidebar.grid_propagate(False)
 
         brand = tk.Frame(sidebar, bg=SIDEBAR_BG)
-        brand.pack(fill="x", padx=22, pady=(18, 12))
-        tk.Label(brand, text="m73mz", font=("DejaVu Sans", 20, "bold"), bg=SIDEBAR_BG,
+        brand.pack(fill="x", padx=22, pady=(16, 12))
+        brand_row = tk.Frame(brand, bg=SIDEBAR_BG)
+        brand_row.pack(fill="x")
+        tk.Frame(brand_row, bg=SIDEBAR_MARK, width=4, height=44).pack(
+            side="left", padx=(0, 12), fill="y")
+        brand_text = tk.Frame(brand_row, bg=SIDEBAR_BG)
+        brand_text.pack(side="left")
+        tk.Label(brand_text, text="m73mz", font=("DejaVu Sans", 20, "bold"), bg=SIDEBAR_BG,
                  fg="#ffffff").pack(anchor="w")
-        tk.Label(brand, text="Easy computer care", font=FONT_SMALL, bg=SIDEBAR_BG,
-                 fg=SIDEBAR_TEXT).pack(anchor="w", pady=(2, 0))
+        tk.Label(brand_text, text="Easy computer care", font=FONT_SMALL, bg=SIDEBAR_BG,
+                 fg=SIDEBAR_TEXT).pack(anchor="w", pady=(1, 0))
+        tk.Frame(sidebar, bg="#1b2639", height=1).pack(fill="x", padx=22, pady=(0, 8))
 
         self.nav_items = {}
         tube_images = {"idle": test_tube_image(SIDEBAR_BG, SIDEBAR_TEXT),
                        "active": test_tube_image(SIDEBAR_ACTIVE, "#ffffff")}
         for heading, entries in self.NAV_GROUPS:
             if heading is None:
-                tk.Frame(sidebar, bg=SIDEBAR_BG, height=4).pack(fill="x")
+                tk.Frame(sidebar, bg=SIDEBAR_BG, height=2).pack(fill="x")
             else:
                 tk.Label(sidebar, text=heading.upper(), font=FONT_TINY, bg=SIDEBAR_BG,
-                         fg="#5b6c85", anchor="w", padx=22).pack(fill="x", pady=(8, 3))
+                         fg=SIDEBAR_HEADING, anchor="w", padx=22).pack(fill="x", pady=(10, 3))
             for key, label in entries:
                 images = tube_images if key == "quarantine" else None
                 item = NavItem(sidebar, label, lambda k=key: self.show_page(k), images=images)
                 item.pack(fill="x")
                 self.nav_items[key] = item
 
-        tk.Label(sidebar, text="A password window may open.\nThat is normal.", font=FONT_SMALL,
-                 bg=SIDEBAR_BG, fg="#5b6c85", justify="left", anchor="w").pack(
-            side="bottom", fill="x", padx=22, pady=10)
+        footer = tk.Frame(sidebar, bg=SIDEBAR_BG)
+        footer.pack(side="bottom", fill="x")
+        tk.Frame(footer, bg="#1b2639", height=1).pack(fill="x", padx=22, pady=(0, 8))
+        tk.Label(footer, text="A password window may open.\nThat is normal.", font=FONT_SMALL,
+                 bg=SIDEBAR_BG, fg=SIDEBAR_HEADING, justify="left", anchor="w").pack(
+            fill="x", padx=22, pady=(0, 10))
 
         self.content = ttk.Frame(self)
         self.content.grid(row=0, column=1, sticky="nsew")
@@ -7188,9 +7649,43 @@ def run_schedule_cli(argv):
                     for entry in results.values()) else 1
 
 
+def run_website_cli(argv):
+    """The no-window mode the background service runs: show the website folder until stopped."""
+    def say(line):
+        print(line, flush=True)
+
+    if len(argv) < 2:
+        print("Use: m73mz --serve-website FOLDER PORT", flush=True)
+        return 2
+    folder, port_text = argv[0], argv[1]
+    try:
+        port = be.website_port_number(port_text)
+    except ValueError as exc:
+        print(str(exc), flush=True)
+        return 2
+    server = be.WebsiteServer()
+    try:
+        folder = server.start(folder, port, say)
+    except Exception as exc:
+        print(f"The website could not be started: {exc}", flush=True)
+        return 1
+    print(f"Serving {folder} on port {port}", flush=True)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+    return 0
+
+
 def main():
-    if "--run-schedule" in sys.argv[1:]:
-        raise SystemExit(run_schedule_cli(sys.argv[1:]))
+    args = sys.argv[1:]
+    if "--run-schedule" in args:
+        raise SystemExit(run_schedule_cli(args))
+    if "--serve-website" in args:
+        index = args.index("--serve-website")
+        raise SystemExit(run_website_cli(args[index + 1:]))
     App(start_pages=be.autostart_pages()).mainloop()
 
 
