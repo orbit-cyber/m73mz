@@ -21,7 +21,7 @@ jobs:
       - name: Smoke test the window under Xvfb
         run: |
           xvfb-run -a python3 -c "
-          import os, tempfile, m73mz, backend
+          import os, time, tempfile, m73mz, backend
           backend.CONFIG_DIR = os.path.join(tempfile.mkdtemp(), 'config')
           backend.AUTOSTART_DIR = os.path.join(tempfile.mkdtemp(), 'autostart')
           backend.latest_release = lambda emit=None: {'version': '1.0.0', 'date': '', 'page': '',
@@ -110,6 +110,25 @@ jobs:
                'name': 'paper-1.21.1-133.jar'})
           assert 'build 133' in server_page.status_var.get(), server_page.status_var.get()
           assert 'restart the Minecraft server' in server_page.status_var.get(), \
+              server_page.status_var.get()
+          seen = []
+          real_state = backend.server_software_state
+          backend.server_software_state = lambda folder, version, emit: (
+              seen.append(version) or {'installed': True, 'version': '1.21.1',
+                                       'current_build': 133, 'newest_build': 133,
+                                       'newer': False, 'name': '', 'url': '', 'size': 0})
+          try:
+              server_page.version_var.set('1.21.1')
+              server_page.check_software()
+              deadline = time.time() + 5
+              while (not seen or server_page.software_btn.instate(['disabled'])) \
+                      and time.time() < deadline:
+                  app.update()
+                  time.sleep(0.02)
+          finally:
+              backend.server_software_state = real_state
+          assert seen == ['1.21.1'], seen
+          assert 'already the newest build' in server_page.status_var.get(), \
               server_page.status_var.get()
           assert server_page.trouble_btn.cget('text') == 'What went wrong?'
           assert server_page.trouble_lines_btn.cget('text') == 'Show the log lines'
@@ -954,7 +973,7 @@ jobs:
       - name: Test updating the server software
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, tempfile, backend
+          import hashlib, json, os, tempfile, zipfile, backend
 
           folder = tempfile.mkdtemp()
           with open(os.path.join(folder, 'version_history.json'), 'w') as fh:
@@ -1011,6 +1030,35 @@ jobs:
                   raise AssertionError('expected RuntimeError without a Minecraft version')
               except RuntimeError as exc:
                   assert 'Minecraft version' in str(exc), exc
+
+              # The jar itself says which Minecraft version it is for, even before a start.
+              fresh = tempfile.mkdtemp()
+              fresh_jar = os.path.join(fresh, 'server.jar')
+              with zipfile.ZipFile(fresh_jar, 'w') as jar_zip:
+                  jar_zip.writestr('version.json', json.dumps({'id': '1.21.1'}))
+                  jar_zip.writestr('META-INF/versions.list',
+                                   'abc\t1.21.1\t1.21.1/paper-1.21.1.jar\n')
+              assert backend.server_jar_version(fresh_jar) == '1.21.1'
+              fresh_state = backend.server_software_state(fresh)
+              assert fresh_state['version'] == '1.21.1', fresh_state
+              assert fresh_state['newest_build'] == 133, fresh_state
+
+              # The bundler lists alone still name the version, and a jar that says
+              # nothing falls back to the version in the page's version box.
+              listed = tempfile.mkdtemp()
+              listed_jar = os.path.join(listed, 'server.jar')
+              with zipfile.ZipFile(listed_jar, 'w') as jar_zip:
+                  jar_zip.writestr('META-INF/versions.list',
+                                   'abc\t1.21.1\t1.21.1/paper-1.21.1.jar\n')
+              assert backend.server_jar_version(listed_jar) == '1.21.1'
+              context = tempfile.mkdtemp()
+              context_jar = os.path.join(context, 'server.jar')
+              with zipfile.ZipFile(context_jar, 'w') as jar_zip:
+                  jar_zip.writestr('META-INF/download-context',
+                                   'abc\thttps://example/server.jar\tmojang_1.21.1.jar\n')
+              assert backend.server_jar_version(context_jar) == '1.21.1'
+              assert backend.server_jar_version(os.path.join(unknown, 'server.jar')) is None
+              assert backend.server_software_state(unknown, '1.21.1')['version'] == '1.21.1'
 
               # Paper having no build at all is said in plain words.
               backend._paper_get = lambda url, emit: []

@@ -5173,7 +5173,8 @@ class MinecraftServerPage(BasePage):
                             "while it is stopped.", "warn")
             return
         folder = self._server_folder()
-        self.run_job(lambda emit: be.server_software_state(folder, None, emit),
+        version = self._version() or None
+        self.run_job(lambda emit: be.server_software_state(folder, version, emit),
                      [self.software_btn],
                      "Asking Paper for the newest build of this Minecraft version…",
                      on_finish=lambda state: self._software_checked(state, folder),

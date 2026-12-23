@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 QUARANTINE_DIR = "/var/lib/m73mz/quarantine"
@@ -856,6 +857,7 @@ PAPER_API = "https://fill.papermc.io/v3/projects/paper"
 PAPER_USER_AGENT = "m73mz/1.0 (Debian desktop app; https://github.com/orbit-cyber/m73mz)"
 _ADOPTIUM_URL = "https://api.adoptium.net/v3"
 SERVER_JAR = "server.jar"
+MC_VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+_-]*")
 
 
 def _paper_get(url, emit):
@@ -6633,11 +6635,48 @@ def server_jar_sha256(path):
     return digest.hexdigest()
 
 
+def server_jar_version(path):
+    """The Minecraft version a server jar is for, read from the jar itself, or None."""
+    try:
+        with zipfile.ZipFile(path) as jar:
+            names = set(jar.namelist())
+            for name in ("version.json", "META-INF/version.json"):
+                if name not in names:
+                    continue
+                try:
+                    data = json.loads(jar.read(name).decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                version = data.get("id") if isinstance(data, dict) else None
+                if isinstance(version, str) and MC_VERSION_RE.fullmatch(version.strip()):
+                    return version.strip()
+            for name in ("META-INF/versions.list", "versions.list"):
+                if name not in names:
+                    continue
+                for line in jar.read(name).decode("utf-8", "replace").splitlines():
+                    parts = line.split("\t")
+                    if len(parts) == 3 and MC_VERSION_RE.fullmatch(parts[1].strip()):
+                        return parts[1].strip()
+            if "META-INF/download-context" in names:
+                parts = jar.read("META-INF/download-context").decode(
+                    "utf-8", "replace").strip().split("\t")
+                if len(parts) == 3:
+                    name = parts[2].strip()
+                    if name.startswith("mojang_") and name.endswith(".jar"):
+                        version = name[len("mojang_"):-len(".jar")]
+                        if MC_VERSION_RE.fullmatch(version):
+                            return version
+    except Exception:  # a damaged jar simply does not say which version it is for
+        return None
+    return None
+
+
 def server_software_state(server_folder, mc_version=None, emit=None):
     """Compare the server.jar in use with the newest Paper build of the same Minecraft version.
 
-    Returns {'installed', 'version', 'current_build', 'newest_build', 'newer', 'name', 'url',
-    'size'}.
+    The Minecraft version is read from the jar itself or from the version the server last ran;
+    mc_version is the fallback when neither says. Returns {'installed', 'version',
+    'current_build', 'newest_build', 'newer', 'name', 'url', 'size'}.
     """
     say = emit if emit is not None else (lambda _line: None)
     folder = os.path.abspath(os.path.expanduser(server_folder or "~"))
@@ -6647,10 +6686,14 @@ def server_software_state(server_folder, mc_version=None, emit=None):
     if not os.path.isfile(jar):
         return state
     state["installed"] = True
-    version = mc_version or detect_minecraft_version(folder)
+    version = server_jar_version(jar) or detect_minecraft_version(folder)
+    if (not version and isinstance(mc_version, str)
+            and MC_VERSION_RE.fullmatch(mc_version.strip())):
+        version = mc_version.strip()
     if not version:
-        raise RuntimeError("The Minecraft version of that server could not be found. Start the "
-                           "server once so it writes it, then try again.")
+        raise RuntimeError("The Minecraft version of that server could not be found. Type it in "
+                           "the Minecraft version box, or start the server once so it writes "
+                           "it, then try again.")
     state["version"] = version
     builds = _paper_builds(version, say)
     entry = _pick_stable_build(builds)
