@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -3868,3 +3870,18 @@ jobs:
         with:
           name: m73mz-deb
           path: dist/*.deb
+
+      - name: Publish the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(sed -n 's/^VERSION=//p' build-deb.sh)
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag is already published."
+          else
+            gh release create "$tag" "dist/m73mz_${version}_all.deb" \
+              --title "m73mz $version" \
+              --notes "Built from $GITHUB_SHA by GitHub Actions. Install with: sudo apt install ./m73mz_${version}_all.deb"
+          fi
