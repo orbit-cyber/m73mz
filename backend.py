@@ -1058,7 +1058,7 @@ def save_website_settings(settings):
         if cleaned is not None and not any(
                 known["username"] == cleaned["username"] for known in logins):
             logins.append(cleaned)
-    if not logins:
+    if not logins and "logins" not in settings:
         legacy = _clean_login(settings.get("auth"))
         if legacy is not None:
             logins.append(legacy)
