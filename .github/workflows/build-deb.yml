@@ -26,8 +26,8 @@ jobs:
           import os, time, tempfile, m73mz, backend
           backend.CONFIG_DIR = os.path.join(tempfile.mkdtemp(), 'config')
           backend.AUTOSTART_DIR = os.path.join(tempfile.mkdtemp(), 'autostart')
-          backend.latest_release = lambda emit=None: {'version': '1.0.0', 'date': '', 'page': '',
-                                                      'deb_url': '', 'deb_name': ''}
+          backend.latest_release = lambda emit=None, etag='': {
+              'version': '1.0.0', 'date': '', 'page': '', 'deb_url': '', 'deb_name': ''}
           app = m73mz.App()
           app.update()
           for key in ('security', 'schedule', 'help', 'firewall', 'antivirus', 'quarantine', 'antimalware', 'website', 'server', 'backups', 'minecraft', 'players', 'moderation', 'home'):
@@ -1535,7 +1535,7 @@ jobs:
           # The first check asks GitHub and remembers the answer for a day.
           asked = []
 
-          def fake_release(emit=None):
+          def fake_release(emit=None, etag=''):
               asked.append(time.time())
               return {'version': '1.2.0', 'date': '2026-12-20T10:11:12Z',
                       'page': 'https://github.com/orbit-cyber/m73mz/releases/tag/v1.2.0',
@@ -1566,8 +1566,8 @@ jobs:
           assert len(asked) == 3, asked
 
           # A release older than this copy is not an update.
-          backend.latest_release = lambda emit=None: {'version': '0.9', 'date': '', 'page': '',
-                                                      'deb_url': '', 'deb_name': ''}
+          backend.latest_release = lambda emit=None, etag='': {
+              'version': '0.9', 'date': '', 'page': '', 'deb_url': '', 'deb_name': ''}
           older = backend.check_for_update(force=True)
           assert older['newer'] is False, older
 
@@ -1583,6 +1583,32 @@ jobs:
               raise AssertionError('expected an error without an installer file')
           except RuntimeError as exc:
               assert '.deb file' in str(exc), exc
+
+          # The minute-by-minute look tells GitHub which release it already knows, so an
+          # unchanged release is answered 304 and costs nothing against the rate limit.
+          tags = []
+
+          def tagged_release(emit=None, etag=''):
+              tags.append(etag)
+              if etag == 'W/"v1.2.0"':
+                  return None
+              return {'version': '1.2.0', 'date': '2026-12-20T10:11:12Z',
+                      'page': 'https://github.com/orbit-cyber/m73mz/releases/tag/v1.2.0',
+                      'deb_url': 'https://example.test/m73mz_1.2.0_all.deb',
+                      'deb_name': 'm73mz_1.2.0_all.deb', 'etag': 'W/"v1.2.0"'}
+
+          backend.latest_release = tagged_release
+          os.remove(backend.update_file())
+          noticed = []
+          backend.check_for_update(noticed.append, force=True)
+          assert tags == [''], tags
+          assert backend.read_update_cache()['etag'] == 'W/"v1.2.0"', \
+              backend.read_update_cache()
+          again = backend.check_for_update(noticed.append, force=True)
+          assert tags == ['', 'W/"v1.2.0"'], tags
+          assert again['latest'] == '1.2.0' and again['newer'] is True, again
+          assert again['from_cache'] is False, again
+          assert 'has not changed' in '\n'.join(noticed), noticed
           print('update check ok')
           PY
 
@@ -1701,7 +1727,7 @@ jobs:
               fake = FakeApp()
               m73mz.App._auto_update_tick(fake)
               assert fake.pages['home'].calls == [True], fake.pages['home'].calls
-              assert fake.waits == [backend.AUTO_UPDATE_HOURS * 60 * 60 * 1000], fake.waits
+              assert fake.waits == [backend.AUTO_UPDATE_MINUTES * 60 * 1000], fake.waits
               backend.set_auto_update_enabled(False)
               fake = FakeApp()
               m73mz.App._auto_update_tick(fake)
@@ -1734,6 +1760,13 @@ jobs:
               'https://github.com/orbit-cyber/m73mz/releases/download/'), info
           assert info['deb_name'].endswith('_all.deb'), info
           assert backend.release_date(info['date']), info
+
+          # The minute-by-minute look asks only whether it changed, and GitHub says 304.
+          quiet = []
+          same = backend.check_for_update(quiet.append, force=True)
+          assert same['latest'] == info['latest'], same
+          assert same['deb_url'] == info['deb_url'], same
+          assert 'has not changed' in '\n'.join(quiet), quiet
 
           # The installer it names really downloads, and is a Debian package.
           path = backend.download_update(info['deb_url'], info['deb_name'], print)
@@ -1839,11 +1872,13 @@ jobs:
           site = os.path.join(work, 'site')
           os.makedirs(os.path.join(site, 'photos'))
           open(os.path.join(site, 'index.html'), 'w').write('hello lock down')
+          open(os.path.join(site, '404.html'), 'w').write('<h1>Custom missing page</h1>')
           open(os.path.join(site, 'photos', 'one.txt'), 'w').write('x')
 
           # Nothing is set yet, so the site is open and the private defaults are on.
           assert backend.website_settings() == {'no_listings': True, 'headers': True,
-                                                'local_only': False, 'auth': None}
+                                                'local_only': False, 'auth': None,
+                                                'redirects': []}
           assert not backend.website_is_protected()
 
           backend.set_website_password('ann', 'hunter2')
@@ -1861,6 +1896,22 @@ jobs:
               raise AssertionError('expected ValueError for an empty name')
           except ValueError:
               pass
+
+          settings = backend.website_settings()
+          settings['redirects'] = [{'old': '/old.html', 'new': '/index.html'}]
+          backend.save_website_settings(settings)
+          assert backend.website_settings()['redirects'] == settings['redirects']
+          for redirects in (
+                  [{'old': 'old.html', 'new': '/index.html'}],
+                  [{'old': '/old.html', 'new': 'index.html'}],
+                  [{'old': '/same', 'new': '/index.html'},
+                   {'old': '/same', 'new': '/404.html'}]):
+              try:
+                  backend.save_website_settings(dict(settings, redirects=redirects))
+                  raise AssertionError('expected invalid website redirect to be rejected')
+              except ValueError:
+                  pass
+          assert backend.website_settings()['redirects'] == settings['redirects']
 
           def fetch(path, name=None, password=None, port=8766):
               request = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path))
@@ -1884,6 +1935,16 @@ jobs:
           assert answer.headers['X-Content-Type-Options'] == 'nosniff'
           assert answer.headers['X-Frame-Options'] == 'SAMEORIGIN'
           assert answer.headers['Referrer-Policy'] == 'no-referrer'
+          redirected = fetch('/old.html?campaign=test', 'ann', 'hunter2')
+          assert redirected.geturl().endswith('/index.html?campaign=test'), redirected.geturl()
+          assert redirected.read() == b'hello lock down'
+          try:
+              fetch('/missing-page', 'ann', 'hunter2')
+              raise AssertionError('expected HTTP 404')
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 404, exc.code
+              assert exc.read() == b'<h1>Custom missing page</h1>'
+              assert exc.headers['Content-Type'].startswith('text/html'), exc.headers
           try:
               fetch('/photos/', 'ann', 'hunter2')
               raise AssertionError('directory listings should be turned off')
@@ -3774,8 +3835,8 @@ jobs:
 
           backend.CONFIG_DIR = os.path.join(tempfile.mkdtemp(), 'config')
           backend.AUTOSTART_DIR = os.path.join(tempfile.mkdtemp(), 'autostart')
-          backend.latest_release = lambda emit=None: {'version': '1.0.0', 'date': '', 'page': '',
-                                                      'deb_url': '', 'deb_name': ''}
+          backend.latest_release = lambda emit=None, etag='': {
+              'version': '1.0.0', 'date': '', 'page': '', 'deb_url': '', 'deb_name': ''}
           app = m73mz.App()
           page = app.pages['server']
           page.refresh_usage = lambda: None

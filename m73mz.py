@@ -15,7 +15,7 @@ import webbrowser
 try:
     import tkinter as tk
     import tkinter.font as tkfont
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
 except ImportError:
     raise SystemExit("m73mz needs Tk. Install it with: sudo apt install python3-tk")
 
@@ -3289,21 +3289,70 @@ class WebsitePage(BasePage):
                   style="CardMuted.TLabel", wraplength=780, justify="left").grid(
             row=6, column=0, sticky="w", pady=(10, 0))
 
+        redirect_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
+        redirect_card.grid(row=7, column=0, sticky="ew", pady=(14, 0))
+        for column in (1, 3):
+            redirect_card.columnconfigure(column, weight=1)
+        ttk.Label(redirect_card, text="Redirects", style="CardTitle.TLabel").grid(
+            row=0, column=0, columnspan=5, sticky="w")
+        ttk.Label(redirect_card, text="Send an old page address to its new location.",
+                  style="CardMuted.TLabel").grid(row=1, column=0, columnspan=5,
+                                                 sticky="w", pady=(2, 8))
+        ttk.Label(redirect_card, text="Old path:", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w")
+        self.redirect_old_var = tk.StringVar(value="")
+        self.redirect_old_entry = ttk.Entry(redirect_card, textvariable=self.redirect_old_var)
+        self.redirect_old_entry.grid(row=2, column=1, sticky="ew", padx=(8, 16))
+        ttk.Label(redirect_card, text="Destination:", style="Card.TLabel").grid(
+            row=2, column=2, sticky="w")
+        self.redirect_new_var = tk.StringVar(value="")
+        self.redirect_new_entry = ttk.Entry(redirect_card, textvariable=self.redirect_new_var)
+        self.redirect_new_entry.grid(row=2, column=3, sticky="ew", padx=(8, 12))
+        self.redirect_add_btn = ttk.Button(redirect_card, text="Add redirect",
+                                           command=self.add_redirect)
+        self.redirect_add_btn.grid(row=2, column=4)
+        for entry in (self.redirect_old_entry, self.redirect_new_entry):
+            entry.bind("<Return>", lambda _event: self.add_redirect())
+        self.redirect_rows = ttk.Frame(redirect_card, style="CardInner.TFrame")
+        self.redirect_rows.grid(row=3, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+        ttk.Label(redirect_card,
+                  text="Paths must start with /. Changes apply the next time you start showing your website.",
+                  style="CardMuted.TLabel", wraplength=780, justify="left").grid(
+            row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        self._render_redirects()
+
+        files_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
+        files_card.grid(row=8, column=0, sticky="ew", pady=(16, 0))
+        files_card.columnconfigure(0, weight=1)
+        ttk.Label(files_card, text="Files", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(files_card, text="Add pages, pictures or a whole folder to the website folder "
+                  "shown above. Existing files are replaced only after you confirm.",
+                  style="CardMuted.TLabel", wraplength=780, justify="left").grid(
+            row=1, column=0, sticky="w", pady=(4, 10))
+        files_buttons = ttk.Frame(files_card, style="CardInner.TFrame")
+        files_buttons.grid(row=2, column=0, sticky="w")
+        self.add_files_btn = ttk.Button(files_buttons, text="Add files…", command=self.add_files)
+        self.add_files_btn.grid(row=0, column=0)
+        self.add_folder_btn = ttk.Button(files_buttons, text="Add a folder…",
+                                         command=self.add_folder)
+        self.add_folder_btn.grid(row=0, column=1, padx=(8, 0))
+
         backup_row = ttk.Frame(self.body)
-        backup_row.grid(row=7, column=0, sticky="w", pady=(14, 0))
+        backup_row.grid(row=9, column=0, sticky="w", pady=(14, 0))
         ttk.Button(backup_row, text="Back up my website and server…",
                    command=self._open_backups).grid(row=0, column=0)
         ttk.Label(backup_row, text="(one file with the web pages and the Minecraft world)",
                   style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
 
         self.storage = StoragePanel(self.body, self._site_folder, "Storage for my website")
-        self.storage.grid(row=8, column=0, sticky="ew", pady=(16, 0))
+        self.storage.grid(row=10, column=0, sticky="ew", pady=(16, 0))
         self.traffic = TrafficPanel(self.body)
-        self.traffic.grid(row=9, column=0, sticky="ew", pady=(16, 0))
+        self.traffic.grid(row=11, column=0, sticky="ew", pady=(16, 0))
         self.visitors = RecentVisitorsPanel(self.body)
-        self.visitors.grid(row=10, column=0, sticky="ew", pady=(16, 0))
+        self.visitors.grid(row=12, column=0, sticky="ew", pady=(16, 0))
         self.site_visits = WebsiteVisitsPanel(self.body)
-        self.site_visits.grid(row=11, column=0, sticky="ew", pady=(16, 0))
+        self.site_visits.grid(row=13, column=0, sticky="ew", pady=(16, 0))
 
         self._refresh_lock_summary()
         self._show_stopped_status()
@@ -3444,6 +3493,54 @@ class WebsitePage(BasePage):
         else:
             self._lock_changed_status("Lock down is saved. Press “Start showing my website” to "
                                       "use it.")
+
+    def _render_redirects(self):
+        for child in self.redirect_rows.winfo_children():
+            child.destroy()
+        redirects = self.settings.get("redirects", [])
+        if not redirects:
+            ttk.Label(self.redirect_rows, text="No redirects saved yet.",
+                      style="CardMuted.TLabel").grid(row=0, column=0, sticky="w")
+            return
+        self.redirect_rows.columnconfigure(0, weight=1)
+        for index, redirect in enumerate(redirects):
+            row = ttk.Frame(self.redirect_rows, style="CardInner.TFrame")
+            row.grid(row=index, column=0, sticky="ew", pady=(0, 4))
+            row.columnconfigure(0, weight=1)
+            ttk.Label(row, text=f"{redirect['old']}  →  {redirect['new']}",
+                      style="Card.TLabel", wraplength=680, justify="left").grid(
+                row=0, column=0, sticky="w", padx=(0, 12))
+            ttk.Button(row, text="Remove", command=lambda i=index: self.remove_redirect(i)).grid(
+                row=0, column=1, sticky="e")
+
+    def add_redirect(self):
+        redirects = list(self.settings.get("redirects", []))
+        redirects.append({"old": self.redirect_old_var.get().strip(),
+                          "new": self.redirect_new_var.get().strip()})
+        try:
+            self.settings = be.save_website_settings({**self.settings, "redirects": redirects})
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc), "warn")
+            return
+        self.redirect_old_var.set("")
+        self.redirect_new_var.set("")
+        self._render_redirects()
+        self._lock_changed_status("Redirect saved. Changes apply the next time you press "
+                                  "“Start showing my website”.")
+
+    def remove_redirect(self, index):
+        redirects = list(self.settings.get("redirects", []))
+        if not 0 <= index < len(redirects):
+            return
+        redirects.pop(index)
+        try:
+            self.settings = be.save_website_settings({**self.settings, "redirects": redirects})
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc), "warn")
+            return
+        self._render_redirects()
+        self._lock_changed_status("Redirect removed. Changes apply the next time you press "
+                                  "“Start showing my website”.")
 
     def set_password(self):
         try:
@@ -6734,7 +6831,7 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(20000, self._schedule_tick)
         self.after(30000, self._attention_tick)
-        self.after(be.AUTO_UPDATE_HOURS * 60 * 60 * 1000, self._auto_update_tick)
+        self.after(be.AUTO_UPDATE_MINUTES * 60 * 1000, self._auto_update_tick)
         if start_pages:
             self.after(700, lambda: self._start_pages(start_pages))
 
@@ -6761,14 +6858,14 @@ class App(tk.Tk):
             self.after(60000, self._attention_tick)
 
     def _auto_update_tick(self):
-        """Every few hours: ask GitHub again and install a new version by itself, when that
-        switch is on. The answer of the day-old cache is not enough here: a release that came
-        out since then has to be seen."""
+        """Every minute: ask GitHub again and install a new version by itself, when that
+        switch is on. The day-old cached answer is not enough here: a release that came out
+        since then has to be seen, and GitHub answers "not changed" to the repeated look."""
         try:
             if be.read_auto_update()["enabled"]:
                 self.pages["home"].check_updates(force=True)
         finally:
-            self.after(be.AUTO_UPDATE_HOURS * 60 * 60 * 1000, self._auto_update_tick)
+            self.after(be.AUTO_UPDATE_MINUTES * 60 * 1000, self._auto_update_tick)
 
     def show_page(self, key):
         for k, page in self.pages.items():

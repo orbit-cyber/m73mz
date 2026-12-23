@@ -612,6 +612,136 @@ def default_site_folder():
     return os.path.join(home, "Sites")
 
 
+def _website_copy_target(root, relative):
+    relative = os.path.normpath(relative)
+    if (os.path.isabs(relative) or relative in ("", ".", "..")
+            or relative.startswith(".." + os.sep)):
+        raise ValueError("A selected file would leave the website folder.")
+    target = os.path.join(root, relative)
+    resolved = os.path.realpath(target)
+    try:
+        inside = os.path.commonpath((root, resolved)) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError(f"{relative} would leave the selected website folder.")
+    return target
+
+
+def website_file_copy_plan(sources, website_folder):
+    """List the files a selection would add, refusing destination paths outside the site."""
+    if isinstance(sources, (str, bytes, os.PathLike)):
+        sources = [sources]
+    if not sources:
+        raise ValueError("Choose at least one file or folder to add.")
+    root = os.path.realpath(os.path.abspath(os.path.expanduser(website_folder)))
+    if os.path.lexists(root) and not os.path.isdir(root):
+        raise ValueError("The selected website folder is not a folder.")
+
+    entries = []
+    seen = set()
+    conflicts = []
+    source_names = []
+
+    def add_entry(source, relative, kind):
+        relative = os.path.normpath(relative)
+        target = _website_copy_target(root, relative)
+        key = os.path.normcase(relative)
+        if key in seen:
+            raise ValueError(f"More than one selected item would be copied as {relative}.")
+        seen.add(key)
+        if os.path.islink(target):
+            raise ValueError(f"The destination {relative} is a symbolic link; it was not changed.")
+        if os.path.lexists(target):
+            if kind == "file" and not os.path.isfile(target):
+                raise ValueError(f"A folder already exists where {relative} would go.")
+            if kind == "folder" and not os.path.isdir(target):
+                raise ValueError(f"A file already exists where the folder {relative} would go.")
+            if kind == "file":
+                conflicts.append(relative)
+        entries.append({"source": source, "relative": relative, "kind": kind})
+
+    for chosen in sources:
+        source = os.path.abspath(os.path.expanduser(os.fspath(chosen)))
+        if os.path.isdir(source):
+            if os.path.islink(source):
+                raise ValueError(f"The selected folder {source} is a symbolic link.")
+            name = os.path.basename(os.path.normpath(source))
+            if not name:
+                raise ValueError("Choose a folder below the filesystem root.")
+            source_names.append(name)
+            add_entry(None, name, "folder")
+
+            def walk_error(exc):
+                raise exc
+
+            for current, directories, filenames in os.walk(
+                    source, topdown=True, onerror=walk_error, followlinks=False):
+                directories.sort()
+                filenames.sort()
+                for directory in directories:
+                    path = os.path.join(current, directory)
+                    if os.path.islink(path):
+                        raise ValueError(f"The selected folder contains a symbolic link: {path}")
+                    relative = os.path.join(name, os.path.relpath(path, source))
+                    add_entry(None, relative, "folder")
+                for filename in filenames:
+                    path = os.path.join(current, filename)
+                    if os.path.islink(path) or not os.path.isfile(path):
+                        raise ValueError(f"The selected folder contains an unsupported file: {path}")
+                    relative = os.path.join(name, os.path.relpath(path, source))
+                    add_entry(path, relative, "file")
+        elif os.path.isfile(source):
+            name = os.path.basename(source)
+            source_names.append(name)
+            add_entry(source, name, "file")
+        else:
+            raise ValueError(f"Choose a file or folder that exists: {source}")
+
+    return {"root": root, "entries": entries, "conflicts": conflicts,
+            "source_names": source_names}
+
+
+def copy_website_files(sources, website_folder, replace=False, emit=None):
+    """Copy chosen files or folders under the website root, only replacing confirmed files."""
+    say = emit if emit is not None else (lambda _line: None)
+    plan = website_file_copy_plan(sources, website_folder)
+    if plan["conflicts"] and not replace:
+        names = ", ".join(plan["conflicts"])
+        raise FileExistsError(f"These website files already exist: {names}")
+
+    root = plan["root"]
+    os.makedirs(root, exist_ok=True)
+    copied = []
+    folders = []
+    for entry in plan["entries"]:
+        target = _website_copy_target(root, entry["relative"])
+        if os.path.islink(target):
+            raise ValueError(f"The destination {entry['relative']} is a symbolic link; it was not changed.")
+        if entry["kind"] == "folder":
+            if os.path.lexists(target) and not os.path.isdir(target):
+                raise ValueError(f"A file already exists where the folder {entry['relative']} would go.")
+            os.makedirs(target, exist_ok=True)
+            folders.append(entry["relative"])
+            continue
+
+        parent = os.path.dirname(target)
+        os.makedirs(parent, exist_ok=True)
+        _website_copy_target(root, os.path.relpath(target, root))
+        if os.path.lexists(target):
+            if not os.path.isfile(target):
+                raise ValueError(f"A folder already exists where {entry['relative']} would go.")
+            if not replace:
+                raise FileExistsError(f"The website file {entry['relative']} already exists.")
+        if os.path.realpath(entry["source"]) == os.path.realpath(target):
+            raise ValueError(f"{entry['relative']} is already in the website folder.")
+        say(f"Copying {entry['relative']} into the website folder…")
+        shutil.copy2(entry["source"], target)
+        copied.append(entry["relative"])
+
+    return {"files": copied, "folders": folders, "source_names": plan["source_names"]}
+
+
 def lan_address():
     """Best guess at this machine's LAN IPv4 address (no packets are sent)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -624,9 +754,233 @@ def lan_address():
         sock.close()
 
 
+# --------------------------------------------------------- website files
+
+WEBSITE_TEXT_EXTENSIONS = (".html", ".htm", ".css", ".js", ".mjs", ".txt", ".json", ".xml",
+                           ".md", ".csv", ".yml", ".yaml", ".ini", ".conf", ".map")
+WEBSITE_MAX_TEXT_SIZE = 2 * 1024 * 1024
+
+
+def website_is_text(filename):
+    """True for HTML, CSS, JavaScript, text and JSON files the editor can open."""
+    _, extension = os.path.splitext(str(filename))
+    return extension.lower() in WEBSITE_TEXT_EXTENSIONS
+
+
+def website_path(folder, relative=""):
+    """The path of something inside the website folder, refusing anything that leads outside."""
+    root = os.path.abspath(os.path.expanduser(folder or "~"))
+    text = str(relative or "").replace("\\", "/").strip()
+    if text.startswith("/") or "\x00" in text:
+        raise ValueError("Paths must be relative to the website folder.")
+    parts = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("Paths must stay inside the website folder.")
+        parts.append(part)
+    path = os.path.abspath(os.path.join(root, *parts))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError("Paths must stay inside the website folder.")
+    real_root = os.path.realpath(root)
+    real_target = os.path.realpath(path)
+    if os.path.commonpath([real_root, real_target]) != real_root:
+        raise ValueError("That path leads outside the website folder.")
+    return path
+
+
+def website_listing(folder, relative=""):
+    """Folders and files in one folder of the website, folders first, with their sizes."""
+    root = os.path.abspath(os.path.expanduser(folder or "~"))
+    if not os.path.isdir(root):
+        return []
+    parent = website_path(root, relative)
+    if not os.path.isdir(parent):
+        raise ValueError("That folder is no longer in the website folder.")
+    prefix = "/".join(part for part in str(relative or "").replace("\\", "/").split("/")
+                      if part and part != ".")
+    items = []
+    try:
+        entries = list(os.scandir(parent))
+    except OSError as exc:
+        raise RuntimeError(f"The folder could not be read: {exc}") from exc
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+            is_file = entry.is_file(follow_symlinks=False)
+        except OSError:
+            continue
+        rel = f"{prefix}/{entry.name}" if prefix else entry.name
+        if is_dir:
+            items.append({"name": entry.name, "path": rel, "is_dir": True, "size": None,
+                          "size_text": "", "editable": False})
+        elif is_file:
+            try:
+                size = entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            items.append({"name": entry.name, "path": rel, "is_dir": False, "size": size,
+                          "size_text": format_size(size),
+                          "editable": website_is_text(entry.name)})
+    items.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
+    return items
+
+
+def read_website_file(folder, relative):
+    """The text of one website file for the editor; refuses other kinds and big files."""
+    path = website_path(folder, relative)
+    if os.path.isdir(path):
+        raise ValueError("That is a folder, not a file.")
+    if not os.path.isfile(path):
+        raise ValueError("That file is no longer there.")
+    if not website_is_text(path):
+        raise ValueError("This kind of file is not a text file, so it has no editor here.")
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        raise RuntimeError(f"The file could not be read: {exc}") from exc
+    if size > WEBSITE_MAX_TEXT_SIZE:
+        raise ValueError("That file is larger than 2 MB, too big to edit here comfortably.")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except UnicodeDecodeError as exc:
+        raise ValueError("That file is not plain text.") from exc
+    except OSError as exc:
+        raise RuntimeError(f"The file could not be read: {exc}") from exc
+
+
+def save_website_file(folder, relative, text):
+    """Write the editor's text into a website file; returns the file's path."""
+    path = website_path(folder, relative)
+    if os.path.isdir(path):
+        raise ValueError("That is a folder, not a file.")
+    if not website_is_text(path):
+        raise ValueError("This kind of file has no editor here.")
+    part = path + ".part"
+    try:
+        with open(part, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(part, path)
+    except OSError as exc:
+        raise RuntimeError(f"The file could not be saved: {exc}") from exc
+    return path
+
+
+def website_check_name(name):
+    """A plain name for a file or folder: no slashes and never "." or ".."."""
+    text = str(name or "").strip()
+    if not text:
+        raise ValueError("Type a name first.")
+    if text in (".", "..") or "/" in text or "\\" in text or "\x00" in text:
+        raise ValueError("A name cannot have slashes in it.")
+    return text
+
+
+def create_website_item(folder, parent, name, is_dir):
+    """Make a new empty file or a new folder inside the website folder; returns its path."""
+    name = website_check_name(name)
+    parent_path = website_path(folder, parent)
+    if not os.path.isdir(parent_path):
+        raise ValueError("The folder to put it in is not there any more.")
+    parts = [part for part in str(parent or "").replace("\\", "/").split("/")
+             if part and part != "."]
+    prefix = "/".join(parts)
+    path = website_path(folder, f"{prefix}/{name}" if prefix else name)
+    if os.path.exists(path):
+        raise ValueError(f"There is already something called “{name}” here.")
+    try:
+        if is_dir:
+            os.mkdir(path)
+        else:
+            with open(path, "x", encoding="utf-8"):
+                pass
+    except FileExistsError as exc:
+        raise ValueError(f"There is already something called “{name}” here.") from exc
+    except OSError as exc:
+        raise RuntimeError(f"It could not be made: {exc}") from exc
+    return path
+
+
+def rename_website_item(folder, relative, new_name):
+    """Rename a file or folder inside the website folder; returns its new path."""
+    new_name = website_check_name(new_name)
+    path = website_path(folder, relative)
+    root = os.path.abspath(os.path.expanduser(folder or "~"))
+    if path == root:
+        raise ValueError("Choose a file or folder to rename first.")
+    if not os.path.exists(path):
+        raise ValueError("That file or folder is no longer there.")
+    parts = [part for part in str(relative or "").replace("\\", "/").split("/")
+             if part and part != "."]
+    parent_rel = "/".join(parts[:-1])
+    target = website_path(folder, f"{parent_rel}/{new_name}" if parent_rel else new_name)
+    if target == path:
+        return path
+    if os.path.exists(target):
+        raise ValueError(f"There is already something called “{new_name}” here.")
+    try:
+        os.rename(path, target)
+    except OSError as exc:
+        raise RuntimeError(f"It could not be renamed: {exc}") from exc
+    return target
+
+
+def delete_website_item(folder, relative):
+    """Delete one file, or a folder with what is inside it, from the website folder."""
+    path = website_path(folder, relative)
+    root = os.path.abspath(os.path.expanduser(folder or "~"))
+    if path == root:
+        raise ValueError("Choose a file or folder to delete first.")
+    if not os.path.exists(path):
+        raise ValueError("That file or folder is no longer there.")
+    try:
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    except OSError as exc:
+        raise RuntimeError(f"It could not be deleted: {exc}") from exc
+    return path
+
+
 WEBSITE_FILE = "website.json"
-WEBSITE_DEFAULTS = {"no_listings": True, "headers": True, "local_only": False, "auth": None}
+WEBSITE_DEFAULTS = {"no_listings": True, "headers": True, "local_only": False,
+                    "auth": None, "redirects": []}
 PASSWORD_ROUNDS = 210_000
+
+
+def _website_redirect_path(value, label):
+    if not isinstance(value, str):
+        raise ValueError(f"The {label} path must start with /.")
+    path = value.strip()
+    if (not path.startswith("/") or path.startswith("//") or "\\" in path
+            or "?" in path or "#" in path
+            or any(ord(char) < 32 or ord(char) == 127 for char in path)):
+        raise ValueError(f"The {label} path must start with / and contain only a site path.")
+    return path
+
+
+def _validate_website_redirects(redirects):
+    if redirects is None:
+        return []
+    if not isinstance(redirects, (list, tuple)):
+        raise ValueError("Website redirects must be a list.")
+    validated = []
+    old_paths = set()
+    for redirect in redirects:
+        if not isinstance(redirect, dict):
+            raise ValueError("Each website redirect must have an old path and a destination.")
+        old = _website_redirect_path(redirect.get("old"), "old")
+        new = _website_redirect_path(redirect.get("new"), "destination")
+        if old in old_paths:
+            raise ValueError(f"There is already a redirect for {old}.")
+        old_paths.add(old)
+        validated.append({"old": old, "new": new})
+    return validated
 
 
 def website_config_path():
@@ -649,11 +1003,15 @@ def website_settings():
     auth = data.get("auth")
     if isinstance(auth, dict) and auth.get("username") and auth.get("hash"):
         settings["auth"] = {"username": str(auth["username"]), "hash": str(auth["hash"])}
+    try:
+        settings["redirects"] = _validate_website_redirects(data.get("redirects", []))
+    except ValueError:
+        settings["redirects"] = []
     return settings
 
 
 def save_website_settings(settings):
-    """Keep the Lock down options in the user's config; the password stays a hash there."""
+    """Keep the website options in the user's config; the password stays a hash there."""
     state = dict(WEBSITE_DEFAULTS)
     for key in ("no_listings", "headers", "local_only"):
         state[key] = bool(settings.get(key))
@@ -661,6 +1019,7 @@ def save_website_settings(settings):
     state["auth"] = ({"username": str(auth["username"]), "hash": str(auth["hash"])}
                      if isinstance(auth, dict) and auth.get("username") and auth.get("hash")
                      else None)
+    state["redirects"] = _validate_website_redirects(settings.get("redirects", []))
     os.makedirs(CONFIG_DIR, exist_ok=True)
     path = website_config_path()
     part = path + ".part"
@@ -752,6 +1111,8 @@ class WebsiteServer:
         password_hash = str(auth.get("hash") or "")
         no_listings = bool(settings.get("no_listings"))
         headers = bool(settings.get("headers"))
+        redirects = {item["old"]: item["new"]
+                     for item in _validate_website_redirects(settings.get("redirects", []))}
 
         # Every visit is written to a file too, because fail2ban reads that file to spot a
         # computer that keeps asking for pages it may not have.
@@ -803,13 +1164,44 @@ class WebsiteServer:
                     self.wfile.write(body)
                 return False
 
+            def _redirect_if_needed(self):
+                request_path, separator, query = self.path.partition("?")
+                destination = redirects.get(request_path)
+                if destination is None:
+                    return False
+                location = destination + ("?" + query if separator else "")
+                self.send_response(301)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+
             def do_GET(self):
-                if self._may_use():
+                if self._may_use() and not self._redirect_if_needed():
                     super().do_GET()
 
             def do_HEAD(self):
-                if self._may_use():
+                if self._may_use() and not self._redirect_if_needed():
                     super().do_HEAD()
+
+            def send_error(self, code, message=None, explain=None):
+                if code == 404:
+                    try:
+                        with open(os.path.join(folder, "404.html"), "rb") as error_page:
+                            body = error_page.read()
+                    except OSError:
+                        return super().send_error(code, message, explain)
+                    self.log_error("code %d, message %s", code, message)
+                    self.send_response(code, message)
+                    self.send_header("Connection", "close")
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.close_connection = True
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                    return
+                return super().send_error(code, message, explain)
 
             def list_directory(self, path):
                 if no_listings:
@@ -3551,6 +3943,7 @@ RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_FILE = "update-check.json"
 UPDATE_CHECK_SECONDS = 24 * 60 * 60
+UPDATE_FIELDS = ("version", "date", "page", "deb_url", "deb_name")
 
 
 def installed_version():
@@ -3607,7 +4000,7 @@ def read_update_cache():
         return None
     if not isinstance(data, dict) or not isinstance(data.get("time"), (int, float)):
         return None
-    for key in ("version", "date", "page", "deb_url", "deb_name"):
+    for key in (*UPDATE_FIELDS, "etag"):
         if not isinstance(data.get(key), str):
             data[key] = ""
     return data
@@ -3621,16 +4014,27 @@ def save_update_cache(data):
     os.replace(part, update_file())
 
 
-def latest_release(emit=None):
-    """The newest published release on the project's GitHub page."""
+def latest_release(emit=None, etag=""):
+    """The newest published release on the project's GitHub page.
+
+    With `etag` (the tag GitHub gave that answer before) GitHub is only asked whether the
+    release changed: an unchanged one is answered 304, returned here as None, and a 304
+    does not count against GitHub's rate limit.
+    """
     say = emit if emit is not None else (lambda _line: None)
     say(f"Looking up the newest release at {RELEASES_API}")
-    request = urllib.request.Request(RELEASES_API, headers={
-        "User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+    if etag:
+        headers["If-None-Match"] = etag
+    request = urllib.request.Request(RELEASES_API, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=25) as response:
             data = json.load(response)
+            tag = str(response.headers.get("ETag") or "")
     except urllib.error.HTTPError as exc:
+        if exc.code == 304 and etag:
+            say("The newest release has not changed.")
+            return None
         if exc.code == 404:
             raise RuntimeError("There are no published releases yet, so there is nothing to "
                                "compare this copy with.") from exc
@@ -3652,6 +4056,7 @@ def latest_release(emit=None):
         "page": str(data.get("html_url") or RELEASES_PAGE),
         "deb_url": str(deb.get("browser_download_url") or ""),
         "deb_name": os.path.basename(str(deb.get("name") or "")),
+        "etag": tag,
     }
     say(f"Newest release: {version}" + (f" ({release['date'][:10]})" if release["date"] else ""))
     return release
@@ -3661,7 +4066,9 @@ def check_for_update(emit=None, force=False):
     """Compare this copy with the newest release, asking GitHub at most once a day.
 
     Returns {'current', 'latest', 'date', 'page', 'deb_url', 'deb_name', 'newer',
-    'checked_at', 'from_cache'}. With force=True the day-old answer is ignored.
+    'checked_at', 'from_cache'}. With force=True the day-old answer is ignored and GitHub
+    is asked now; when it already knows the release (etag) that question is a cheap
+    "has it changed?" that is answered 304 and does not count against the rate limit.
     """
     say = emit if emit is not None else (lambda _line: None)
     current = installed_version()
@@ -3669,14 +4076,19 @@ def check_for_update(emit=None, force=False):
     now = time.time()
     from_cache = False
     if cache and not force and now - cache["time"] < UPDATE_CHECK_SECONDS:
-        release = {key: cache[key] for key in ("version", "date", "page", "deb_url", "deb_name")}
+        release = {key: cache[key] for key in UPDATE_FIELDS}
         checked_at = cache["time"]
         from_cache = True
         say("Using the answer from the last check, which was less than a day ago.")
     else:
-        release = latest_release(say)
+        release = latest_release(say, cache["etag"] if cache else "")
         checked_at = now
-        save_update_cache({"time": now, **release})
+        if release is None:
+            if not cache:
+                raise RuntimeError("GitHub did not say which release is newest.")
+            release = {key: cache[key] for key in UPDATE_FIELDS}
+        else:
+            save_update_cache({"time": now, **release})
     say(f"This copy is {current}; the newest release is {release['version']}.")
     return {
         "current": current,
@@ -3726,7 +4138,7 @@ def download_update(deb_url, deb_name="", emit=None, progress=None):
 # --------------------------------------------------- updating by itself
 
 AUTO_UPDATE_FILE = "auto-update.json"
-AUTO_UPDATE_HOURS = 6                  # how often an open window has a look for one
+AUTO_UPDATE_MINUTES = 1                # how often an open window has a look for one
 
 
 def auto_update_file():
