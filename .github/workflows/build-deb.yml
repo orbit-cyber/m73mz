@@ -166,6 +166,22 @@ jobs:
           website.set_status('Locked for the test.', 'ok', lock=True)
           assert website._lock_icon.width() == len(m73mz.PADLOCK[0]), 'the status line needs its padlock'
           assert website.lock_var.get(), 'the lock down card describes the site'
+          assert website.people_list.size() == 0, 'nobody is on the list at first'
+          assert 'Nobody is on the list yet' in website.people_note.cget('text')
+          backend.add_website_login('ann', 'hunter2')
+          website.settings = backend.website_settings()
+          website._refresh_lock_summary()
+          assert website.people_list.get(0, 'end') == ('ann',), website.people_list.get(0, 'end')
+          assert 'ann' in website.people_note.cget('text'), website.people_note.cget('text')
+          assert 'hunter2' not in website.people_note.cget('text'), website.people_note.cget('text')
+          assert website.remove_login_btn.instate(['disabled'])
+          website.people_list.selection_set(0)
+          website._update_people_buttons()
+          assert website.remove_login_btn.instate(['!disabled']), 'a chosen person can be removed'
+          backend.remove_website_login('ann')
+          website.settings = backend.website_settings()
+          website._refresh_lock_summary()
+          assert website.people_list.size() == 0
           assert website.service_install_btn.cget('text') == 'Install the service'
           assert website.service_remove_btn.cget('text') == 'Remove the service'
           assert website.service_refresh_btn.cget('text') == 'Refresh'
@@ -647,7 +663,7 @@ jobs:
           # The unit shows the chosen folder and port with this app's no-window website mode.
           text = backend.website_service_unit(site, 8123)
           assert 'Description=m73mz website' in text, text
-          assert '--serve-website' in text and site in text and ' 8123' in text, text
+          assert '--serve-website' in text and site in text and '"8123"' in text, text
           assert 'Restart=on-failure' in text, text
           assert 'WantedBy=default.target' in text, text
           assert text.count('ExecStart=') == 1, text
