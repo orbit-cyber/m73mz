@@ -1617,6 +1617,120 @@ jobs:
           print('moderation ok')
           "
 
+      - name: Test the StaffPanel integration
+        run: |
+          python3 - <<'PY'
+          import json, os, tempfile, zipfile, backend
+
+          folder = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(folder, 'config')
+          plugins = os.path.join(folder, 'plugins')
+          os.makedirs(os.path.join(plugins, 'StaffPanel'))
+          open(os.path.join(plugins, 'StaffPanel-1.11.0.jar'), 'w').write('jar')
+
+          with open(os.path.join(plugins, 'StaffPanel', 'config.yml'), 'w') as fh:
+              fh.write('# StaffPanel\npanel:\n  enabled: true\n  port: 9001\n'
+                       '  remote:\n    enabled: true\n    site-url: "https://panel.example"\n'
+                       'owner:\n  username: admin\n')
+          with open(os.path.join(plugins, 'StaffPanel', 'punishments.json'), 'w') as fh:
+              json.dump([{'id': 'abc123', 'type': 'MUTE', 'player': 'Bob', 'reason': 'spam',
+                          'staff': 'ModJane', 'createdAt': 1000, 'expiresAt': 0, 'active': True},
+                         {'id': 'old', 'type': 'BAN', 'player': 'Carl', 'reason': 'x',
+                          'staff': 'ModJane', 'createdAt': 10, 'expiresAt': 5, 'active': True}], fh)
+
+          state = backend.staffpanel_state(folder)
+          assert state['installed'] and state['enabled'], state
+          assert state['version'] == '1.11.0', state
+          assert state['port'] == 9001, state
+          assert state['remote'] and state['site_url'] == 'https://panel.example', state
+          assert state['open_url'] == 'https://panel.example', state
+          assert state['local_url'] == 'http://127.0.0.1:9001/', state
+          assert state['network_url'].endswith(':9001/'), state
+          assert backend.staffpanel_ready(folder)
+
+          rows = backend.read_moderation_list(folder)
+          assert rows == [{'kind': 'mute', 'name': 'Bob', 'reason': 'spam', 'until': None,
+                           'by': 'ModJane'}], rows
+          assert backend.staffpanel_punishment_id(folder, 'bob', 'mute') == 'abc123'
+          assert backend.staffpanel_punishment_id(folder, 'Carl', 'ban') == ''
+
+          calls = []
+          replies = []
+
+          def fake_rcon(folder_, command, emit=None, strict=False):
+              calls.append(command)
+              return replies.pop(0) if replies else 'Done'
+
+          real_rcon = backend._rcon
+          backend._rcon = fake_rcon
+          try:
+              replies.append('BAN applied to Bob (1d).')
+              backend.ban_player(folder, 'Bob', 'spam', 24)
+              assert calls[-1] == 'punish Bob ban 1d spam', calls
+              replies.append('MUTE applied to Bob (permanent).')
+              backend.mute_player(folder, 'Bob')
+              assert calls[-1] == 'punish Bob mute perm No reason given', calls
+              replies.append('KICK applied to Bob (instant).')
+              backend.kick_player(folder, 'Bob', 'rude')
+              assert calls[-1] == 'punish Bob kick perm rude', calls
+              replies.append('Revoked the mute of Bob.')
+              backend.unmute_player(folder, 'Bob')
+              assert calls[-1] == 'unpunish abc123 lifted from the app', calls
+              replies.append('Bob is already muted (#abc123).')
+              try:
+                  backend.mute_player(folder, 'Bob')
+                  raise AssertionError('expected RconError when StaffPanel refuses')
+              except backend.RconError as exc:
+                  assert 'already muted' in str(exc), exc
+              plain = tempfile.mkdtemp()
+              backend.ban_player(plain, 'Bob', 'spam')
+              assert calls[-1] == 'ban Bob spam', calls
+          finally:
+              backend._rcon = real_rcon
+
+          # A jar chosen on disk is checked and copied into the plugins folder.
+          source = os.path.join(tempfile.mkdtemp(), 'StaffPanel-1.12.0.jar')
+          with zipfile.ZipFile(source, 'w') as jar:
+              jar.writestr('plugin.yml', 'name: StaffPanel\nversion: 1.12.0\n')
+          target = tempfile.mkdtemp()
+          result = backend.install_staffpanel_from_file(target, source)
+          assert result['filename'] == 'StaffPanel-1.12.0.jar', result
+          assert result['version'] == '1.12.0', result
+          assert os.path.isfile(os.path.join(target, 'plugins', 'StaffPanel-1.12.0.jar'))
+          bad = os.path.join(tempfile.mkdtemp(), 'Other.jar')
+          with zipfile.ZipFile(bad, 'w') as jar:
+              jar.writestr('plugin.yml', 'name: Other\n')
+          try:
+              backend.install_staffpanel_from_file(target, bad)
+              raise AssertionError('expected ValueError for a jar that is not StaffPanel')
+          except ValueError as exc:
+              assert 'not StaffPanel' in str(exc), exc
+
+          # Installing from GitHub downloads the jar the release carries.
+          real_json, real_download = backend._github_json, backend._download
+          try:
+              backend._github_json = lambda url, emit: {'assets': [
+                  {'name': 'notes.txt', 'browser_download_url': 'https://example/notes.txt'},
+                  {'name': 'StaffPanel-1.13.0.jar', 'size': 2048,
+                   'browser_download_url': 'https://example/StaffPanel-1.13.0.jar'}]}
+
+              def fake_download(url, destination, emit, progress=None):
+                  open(destination, 'w').write('jar from github')
+
+              backend._download = fake_download
+              github = tempfile.mkdtemp()
+              os.makedirs(os.path.join(github, 'plugins'), exist_ok=True)
+              open(os.path.join(github, 'plugins', 'StaffPanel-1.0.0.jar'), 'w').write('old')
+              installed = backend.install_staffpanel(github)
+              assert installed['filename'] == 'StaffPanel-1.13.0.jar', installed
+              assert installed['replaced'] == ['StaffPanel-1.0.0.jar'], installed
+              assert os.path.isfile(os.path.join(github, 'plugins', 'StaffPanel-1.13.0.jar'))
+              assert not os.path.exists(os.path.join(github, 'plugins', 'StaffPanel-1.0.0.jar'))
+          finally:
+              backend._github_json, backend._download = real_json, real_download
+          print('staffpanel ok')
+          PY
+
       - name: Test the security checkup
         run: |
           python3 -c "

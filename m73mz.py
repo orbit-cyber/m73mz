@@ -69,6 +69,24 @@ STATUS_ACCENTS = {
     "bad": RED,
 }
 
+
+def make_badge(master, **options):
+    """A small coloured status pill with a border that matches its state."""
+    options.setdefault("text", "")
+    options.setdefault("font", FONT_TINY)
+    options.setdefault("padx", 11)
+    options.setdefault("pady", 4)
+    return tk.Label(master, highlightthickness=1,
+                    highlightbackground=STATUS_BORDERS["info"], **options)
+
+
+def paint_badge(label, text, kind="info"):
+    """Colour a badge for its state: ok, warn, bad or info."""
+    bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
+    edge = STATUS_BORDERS.get(kind, STATUS_BORDERS["info"])
+    label.configure(text=text, bg=bg, fg=fg, highlightbackground=edge)
+
+
 PADLOCK = (
     "...####...",
     "..#....#..",
@@ -113,7 +131,7 @@ def test_tube_image(background, colour):
     for row, cells in enumerate(TEST_TUBE):
         line = "{" + " ".join(colour if cell == "#" else background for cell in cells) + "}"
         image.put(line, (0, row))
-    return image
+    return image.zoom(2, 2)
 
 
 def make_styles(root):
@@ -183,7 +201,7 @@ def make_styles(root):
     style.configure("Treeview", font=FONT_SMALL, rowheight=30, background=CARD_BG,
                     fieldbackground=CARD_BG, foreground=TEXT, bordercolor=BORDER,
                     borderwidth=0)
-    style.configure("Treeview.Heading", font=("DejaVu Sans", 9, "bold"),
+    style.configure("Treeview.Heading", font=("DejaVu Sans", 10, "bold"),
                     background="#f5f7fb", foreground=MUTED, relief="flat",
                     borderwidth=0, padding=(8, 6))
     style.map("Treeview.Heading", background=[("active", "#eef2f8")])
@@ -205,6 +223,27 @@ def make_styles(root):
                     bordercolor="#0b1220", arrowcolor="#8fa3bd", lightcolor="#243044",
                     darkcolor="#243044", relief="flat", borderwidth=0, arrowsize=12)
     style.map("Dark.Vertical.TScrollbar", background=[("active", "#334155")])
+
+    try:
+        tkfont.nametofont("TkFixedFont").configure(size=10)
+    except tk.TclError:
+        pass
+    # List boxes and the drop-down lists of combo boxes are classic Tk widgets, so they
+    # are given the palette through the option database instead of ttk styles.
+    for pattern, value in (
+            ("*Listbox.background", CARD_BG),
+            ("*Listbox.foreground", TEXT),
+            ("*Listbox.selectBackground", BLUE_SOFT),
+            ("*Listbox.selectForeground", TEXT),
+            ("*Listbox.highlightThickness", 1),
+            ("*Listbox.highlightBackground", BORDER),
+            ("*Listbox.relief", "flat"),
+            ("*Listbox.borderWidth", 1),
+            ("*TCombobox*Listbox.background", CARD_BG),
+            ("*TCombobox*Listbox.foreground", TEXT),
+            ("*TCombobox*Listbox.selectBackground", BLUE_SOFT),
+            ("*TCombobox*Listbox.selectForeground", TEXT)):
+        root.option_add(pattern, value)
 
 
 class LogView(ttk.Frame):
@@ -375,7 +414,7 @@ class BasePage(ttk.Frame):
 
         ttk.Label(self, text=title, style="Heading.TLabel").grid(row=0, column=0, sticky="w")
         heading = ttk.Frame(self)
-        heading.grid(row=1, column=0, sticky="w", pady=(7, 20))
+        heading.grid(row=1, column=0, sticky="ew", pady=(7, 18))
         ttk.Label(heading, text=subtitle, style="Sub.TLabel", wraplength=820,
                   justify="left").pack(anchor="w")
         self.page_links = None
@@ -384,6 +423,7 @@ class BasePage(ttk.Frame):
             self.page_links = PageLinks(heading, entries, current,
                                         lambda key: self.app.show_page(key))
             self.page_links.pack(anchor="w", pady=(10, 0))
+        tk.Frame(heading, bg=BORDER, height=1).pack(fill="x", pady=(16, 0))
 
         self.body = ttk.Frame(self)
         self.body.grid(row=2, column=0, sticky="ew")
@@ -456,7 +496,7 @@ class StoragePanel(ttk.Frame):
         self._job = None
         self.columnconfigure(0, weight=1)
         ttk.Label(self, text=title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        self.badge = tk.Label(self, text="", font=FONT_TINY, padx=10, pady=4)
+        self.badge = make_badge(self)
         self.badge.grid(row=0, column=1, sticky="e")
         self.refresh_btn = ttk.Button(self, text="Refresh", command=self.refresh)
         self.refresh_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
@@ -467,8 +507,7 @@ class StoragePanel(ttk.Frame):
         self._set_badge("Checking…", "info")
 
     def _set_badge(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.badge, text, kind)
 
     def _show_text(self, bg, fg):
         self.text.configure(bg=bg, fg=fg, padx=10 if bg != CARD_BG else 0,
@@ -518,7 +557,7 @@ class TrafficPanel(ttk.Frame):
         self._job = None
         self.columnconfigure(0, weight=1)
         ttk.Label(self, text=title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        self.badge = tk.Label(self, text="", font=FONT_TINY, padx=10, pady=4)
+        self.badge = make_badge(self)
         self.badge.grid(row=0, column=1, sticky="e")
         self.refresh_btn = ttk.Button(self, text="Refresh", command=self.refresh)
         self.refresh_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
@@ -538,8 +577,7 @@ class TrafficPanel(ttk.Frame):
         self._set_badge("Not read yet", "info")
 
     def _set_badge(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.badge, text, kind)
 
     def refresh(self):
         """Read the access log again, on a worker thread so the window never waits."""
@@ -653,7 +691,7 @@ class WebsiteVisitsPanel(ttk.Frame):
         self.columnconfigure(0, weight=1)
         ttk.Label(self, text="Website visits", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w")
-        self.badge = tk.Label(self, text="", font=FONT_TINY, padx=10, pady=4)
+        self.badge = make_badge(self)
         self.badge.grid(row=0, column=1, sticky="e")
         self.refresh_btn = ttk.Button(self, text="Refresh", command=self.refresh)
         self.refresh_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
@@ -681,8 +719,7 @@ class WebsiteVisitsPanel(ttk.Frame):
         self._set_badge("Not read yet", "info")
 
     def _set_badge(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.badge, text, kind)
 
     def refresh(self):
         """Read the access log again, on a worker thread so the window never waits."""
@@ -744,8 +781,11 @@ class HomePage(ttk.Frame):
 
         ttk.Label(page, text="Your computer", style="Heading.TLabel").grid(row=0, column=0,
                                                                            sticky="w")
-        ttk.Label(page, text="Everything this app can do, with a button for each job.",
-                  style="Sub.TLabel").grid(row=1, column=0, sticky="w", pady=(7, 20))
+        top = ttk.Frame(page)
+        top.grid(row=1, column=0, sticky="ew", pady=(7, 18))
+        ttk.Label(top, text="Everything this app can do, with a button for each job.",
+                  style="Sub.TLabel").pack(anchor="w")
+        tk.Frame(top, bg=BORDER, height=1).pack(fill="x", pady=(16, 0))
 
         hero = tk.Frame(page, bg=CARD_BG, highlightthickness=1, highlightbackground=BORDER)
         hero.grid(row=2, column=0, sticky="ew")
@@ -756,9 +796,8 @@ class HomePage(ttk.Frame):
         inner.grid(row=0, column=1, sticky="ew", padx=26, pady=24)
         inner.columnconfigure(0, weight=1)
 
-        self.pill = tk.Label(inner, text="Checking this computer…", font=FONT_TINY,
-                             bg=STATUS_COLORS["info"][0], fg=STATUS_COLORS["info"][1],
-                             padx=12, pady=5)
+        self.pill = make_badge(inner, text="Checking this computer…", padx=12, pady=5,
+                               bg=STATUS_COLORS["info"][0], fg=STATUS_COLORS["info"][1])
         self.pill.grid(row=0, column=0, sticky="w")
         self.banner = tk.Label(inner, text="", font=("DejaVu Sans", 20, "bold"), bg=CARD_BG,
                                fg=TEXT, anchor="w", justify="left", wraplength=760)
@@ -817,7 +856,7 @@ class HomePage(ttk.Frame):
         updates.columnconfigure(0, weight=1)
         ttk.Label(updates, text="Updates", style="CardTitle.TLabel").grid(row=0, column=0,
                                                                           sticky="w")
-        self.update_badge = tk.Label(updates, text="", font=FONT_TINY, padx=10, pady=4)
+        self.update_badge = make_badge(updates)
         self.update_badge.grid(row=0, column=1, sticky="e")
         self.update_var = tk.StringVar(value="Working out which version this is…")
         ttk.Label(updates, textvariable=self.update_var, style="CardMuted.TLabel",
@@ -883,7 +922,7 @@ class HomePage(ttk.Frame):
         card.columnconfigure(0, weight=1)
         title_label = ttk.Label(card, text=title, style="CardTitle.TLabel")
         title_label.grid(row=0, column=0, sticky="w")
-        badge = tk.Label(card, text="", font=FONT_TINY, padx=11, pady=4)
+        badge = make_badge(card)
         badge.grid(row=0, column=1, sticky="e")
         description_label = ttk.Label(card, text=description, style="CardMuted.TLabel",
                                       wraplength=220, justify="left")
@@ -898,12 +937,10 @@ class HomePage(ttk.Frame):
         return badge
 
     def _set_badge(self, badge, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(badge, text, kind)
 
     def _set_pill(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.pill.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.pill, text, kind)
         self.hero_bar.configure(bg=STATUS_ACCENTS.get(kind, BLUE))
 
     GET_STARTED = (
@@ -1103,7 +1140,7 @@ class HomePage(ttk.Frame):
         header.columnconfigure(0, weight=1)
         tk.Label(header, text="Minecraft server", font=FONT_BOLD, bg=CARD_BG, fg=TEXT,
                  anchor="w").grid(row=0, column=0, sticky="w")
-        self.minecraft_card_badge = tk.Label(header, text="", font=FONT_TINY, padx=10, pady=4)
+        self.minecraft_card_badge = make_badge(header)
         self.minecraft_card_badge.grid(row=0, column=1, sticky="e")
         self.minecraft_card_note = tk.Label(self.minecraft_card, text="", font=FONT, bg=CARD_BG,
                                            fg=MUTED, anchor="w", justify="left",
@@ -1116,8 +1153,7 @@ class HomePage(ttk.Frame):
         self.app.server_folder.trace_add("write", lambda *_args: self.refresh_minecraft())
 
     def _set_mc_badge(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.minecraft_card_badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.minecraft_card_badge, text, kind)
 
     def refresh_minecraft(self):
         """Read whether the server runs, who is on it, and which folder it uses."""
@@ -1386,8 +1422,7 @@ class HomePage(ttk.Frame):
         self.update_var.set(f"The newest version could not be looked up: {exc}")
 
     def _set_update_badge(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.update_badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.update_badge, text, kind)
 
     def download_update(self):
         info = self._update_info
@@ -1517,7 +1552,7 @@ class FirewallPage(BasePage):
         self.off_btn = ttk.Button(row, text="Turn firewall off", style="Big.TButton",
                                   command=self.turn_off)
         self.off_btn.grid(row=0, column=1, padx=(12, 0))
-        self.badge = tk.Label(row, text="", font=FONT_BOLD, padx=14, pady=8)
+        self.badge = make_badge(row, font=FONT_BOLD, padx=14, pady=8)
         self.badge.grid(row=0, column=2, padx=(18, 0))
 
         self._adv_shown = False
@@ -1678,19 +1713,18 @@ class FirewallPage(BasePage):
     def refresh(self):
         state = be.firewall_enabled()
         if state is True:
-            self.badge.configure(text="Firewall is ON", bg=STATUS_COLORS["ok"][0], fg=GREEN)
+            paint_badge(self.badge, "Firewall is ON", "ok")
             self.on_btn.state(["disabled"])
             self.off_btn.state(["!disabled"])
             self.set_status("Your firewall is on. Your computer is protected.", "ok")
         elif state is False:
-            self.badge.configure(text="Firewall is OFF", bg=STATUS_COLORS["bad"][0], fg=RED)
+            paint_badge(self.badge, "Firewall is OFF", "bad")
             self.on_btn.state(["!disabled"])
             self.off_btn.state(["disabled"])
             self.set_status("Your firewall is off. Press “Turn firewall on” to protect this computer.",
                             "bad")
         else:
-            self.badge.configure(text="Status unknown", bg=STATUS_COLORS["info"][0],
-                                 fg=STATUS_COLORS["info"][1])
+            paint_badge(self.badge, "Status unknown", "info")
             self.on_btn.state(["!disabled"])
             self.off_btn.state(["!disabled"])
             self.set_status("Press “Turn firewall on” to protect this computer.", "info")
@@ -1863,7 +1897,8 @@ class SecurityPage(BasePage):
         self.score_var = tk.StringVar(value="Not checked yet")
         self.score_label = tk.Label(top, textvariable=self.score_var, font=FONT_BOLD,
                                     padx=18, pady=10, bg=STATUS_COLORS["info"][0], fg=TEXT,
-                                    highlightthickness=1, highlightbackground=BORDER)
+                                    highlightthickness=1,
+                                    highlightbackground=STATUS_BORDERS["info"])
         self.score_label.grid(row=0, column=1, padx=(16, 0), sticky="w")
 
         report_row = ttk.Frame(self.body)
@@ -2169,8 +2204,9 @@ class SecurityPage(BasePage):
         ttk.Label(card, text="Rules that will be added:", style="RowTitle.TLabel").grid(
             row=3, column=0, sticky="w", pady=(10, 4))
         self._preview_box = tk.Listbox(card, height=7, font=FONT_SMALL, activestyle="none",
-                                        exportselection=False, relief="flat", bg="#f7f9fc",
-                                        highlightthickness=1, highlightbackground="#d5dde6")
+                                        exportselection=False, relief="flat", bg="#f8fafc",
+                                        highlightthickness=1, highlightbackground=BORDER,
+                                        selectbackground=BLUE_SOFT, selectforeground=TEXT)
         self._preview_box.grid(row=4, column=0, sticky="ew")
         self._ports_var = tk.StringVar(value="")
         ttk.Label(card, textvariable=self._ports_var, style="CardMuted.TLabel").grid(
@@ -2664,7 +2700,7 @@ class SecurityPage(BasePage):
             kind, word = "ok", "All good"
         bg, fg = STATUS_COLORS[kind]
         self.score_var.set(f"Score {score} / 100 · {word}")
-        self.score_label.configure(bg=bg, fg=fg)
+        self.score_label.configure(bg=bg, fg=fg, highlightbackground=STATUS_BORDERS[kind])
         self.set_status(
             f"{passed} passed · {warned} warning{'s' if warned != 1 else ''} · "
             f"{failed} failed", kind)
@@ -2695,9 +2731,9 @@ class SecurityPage(BasePage):
         card.grid(row=index, column=0, sticky="ew", pady=(0, 10))
         card.columnconfigure(1, weight=1)
         label, kind = self.LABELS.get(item["status"], ("Unknown", "info"))
-        bg, fg = STATUS_COLORS[kind]
-        tk.Label(card, text=label, font=("DejaVu Sans", 10, "bold"), bg=bg, fg=fg,
-                 padx=10, pady=4, width=8).grid(row=0, column=0, sticky="nw")
+        chip = make_badge(card, font=("DejaVu Sans", 10, "bold"), padx=10, pady=4, width=8)
+        paint_badge(chip, label, kind)
+        chip.grid(row=0, column=0, sticky="nw")
         ttk.Label(card, text=item["title"], style="RowTitle.TLabel").grid(
             row=0, column=1, sticky="w", padx=(12, 0))
         ttk.Label(card, text=item["detail"], style="CardMuted.TLabel", wraplength=520,
@@ -3247,7 +3283,10 @@ class WebsiteFileEditor(tk.Toplevel):
         frame.rowconfigure(0, weight=1)
         self.text = tk.Text(frame, wrap="none", undo=True,
                             font=tkfont.nametofont("TkFixedFont"),
-                            bg="#ffffff", fg=TEXT, insertbackground=TEXT)
+                            bg="#ffffff", fg=TEXT, insertbackground=TEXT,
+                            selectbackground=BLUE_SOFT, selectforeground=TEXT,
+                            padx=10, pady=8, highlightthickness=1,
+                            highlightbackground=BORDER, highlightcolor=BLUE)
         self.text.grid(row=0, column=0, sticky="nsew")
         yscroll = ttk.Scrollbar(frame, orient="vertical", command=self.text.yview)
         yscroll.grid(row=0, column=1, sticky="ns")
@@ -3488,7 +3527,8 @@ class WebsiteCheckPanel(ttk.Frame):
             value="Press “Check my website” to look through your pages for missing links and "
                   "pictures. Nothing in your folder is changed.")
         self.summary = tk.Label(self, textvariable=self.summary_var, font=FONT, bg=CARD_BG,
-                                fg=TEXT, anchor="w", justify="left", wraplength=760)
+                                fg=TEXT, anchor="w", justify="left", wraplength=760,
+                                highlightthickness=1, highlightbackground=CARD_BG)
         self.summary.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         self.pages_title_var = tk.StringVar(value="")
@@ -3526,18 +3566,21 @@ class WebsiteCheckPanel(ttk.Frame):
     def _set_summary(self, text, kind):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         if kind == "ok" or kind == "warn":
-            self.summary.configure(bg=bg, fg=fg, padx=10, pady=8)
+            self.summary.configure(bg=bg, fg=fg, padx=10, pady=8,
+                                   highlightbackground=STATUS_BORDERS.get(kind, BORDER))
         else:
-            self.summary.configure(bg=CARD_BG, fg=TEXT, padx=0, pady=0)
+            self.summary.configure(bg=CARD_BG, fg=TEXT, padx=0, pady=0,
+                                   highlightbackground=CARD_BG)
         self.summary_var.set(text)
 
     def check(self):
         """Look through the selected website's HTML pages without changing anything."""
         if self._job is not None:
             return
-        self._set_summary(f"Checking {self.folder_getter()}…", "info")
+        folder = self.folder_getter()
+        self._set_summary(f"Checking {folder}…", "info")
         job = Job(self, QuietLog(), [self.check_btn],
-                  lambda emit: be.website_link_check(self.folder_getter()),
+                  lambda emit: be.website_link_check(folder),
                   on_finish=self._show, on_error=self._failed)
         self._job = job
         job.start()
@@ -3646,7 +3689,7 @@ class WebsitePage(BasePage):
         self.address_label = tk.Label(
             self.body, textvariable=self.address_var, font=("DejaVu Sans", 13, "bold"),
             bg="#ffffff", fg=TEXT, anchor="w", justify="left", padx=18, pady=14,
-            wraplength=580)
+            wraplength=580, highlightthickness=1, highlightbackground=BORDER)
         self.address_label.grid(row=3, column=0, sticky="ew", pady=(16, 0))
         self.address_label.grid_remove()
 
@@ -3668,7 +3711,7 @@ class WebsitePage(BasePage):
         self.public_label = tk.Label(
             self.body, textvariable=self.public_var, font=FONT_BOLD,
             bg=STATUS_COLORS["ok"][0], fg=GREEN, anchor="w", justify="left", padx=18, pady=14,
-            wraplength=580)
+            wraplength=580, highlightthickness=1, highlightbackground=STATUS_BORDERS["ok"])
         self.public_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
 
@@ -5092,7 +5135,7 @@ class MinecraftServerPage(BasePage):
         usage_head.columnconfigure(0, weight=1)
         ttk.Label(usage_head, text="Server use", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w")
-        self.usage_badge = tk.Label(usage_head, text="", font=FONT_TINY, padx=10, pady=4)
+        self.usage_badge = make_badge(usage_head)
         self.usage_badge.grid(row=0, column=1, sticky="e")
         self.usage_refresh_btn = ttk.Button(usage_head, text="Refresh",
                                              command=self.refresh_usage)
@@ -5133,7 +5176,8 @@ class MinecraftServerPage(BasePage):
         self.address_var = tk.StringVar(value="")
         self.address_label = tk.Label(self._address_row, textvariable=self.address_var,
                                       font=FONT_BOLD, bg="#ffffff", fg=TEXT, anchor="w",
-                                      justify="left", padx=14, pady=10)
+                                      justify="left", padx=14, pady=10,
+                                      highlightthickness=1, highlightbackground=BORDER)
         self.address_label.grid(row=0, column=0, sticky="ew")
         self.copy_btn = ttk.Button(self._address_row, text="Copy address",
                                     command=self.copy_address, state="disabled")
@@ -5169,7 +5213,8 @@ class MinecraftServerPage(BasePage):
         self.public_label = tk.Label(
             self.body, textvariable=self.public_var, font=FONT_BOLD,
             bg=STATUS_COLORS["ok"][0], fg=GREEN,
-            anchor="w", justify="left", padx=16, pady=12, wraplength=620)
+            anchor="w", justify="left", padx=16, pady=12, wraplength=620,
+            highlightthickness=1, highlightbackground=STATUS_BORDERS["ok"])
         self.public_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
         self.public_note = ttk.Label(
@@ -5327,11 +5372,14 @@ class MinecraftServerPage(BasePage):
         self._trouble_lines_frame.columnconfigure(0, weight=1)
         self.trouble_lines_text = tk.Text(
             self._trouble_lines_frame, wrap="word", state="disabled", relief="flat",
-            padx=8, pady=6, bg="#0f172a", fg="#d5dfee",
+            padx=10, pady=8, bg="#0b1220", fg="#cbd5e1", insertbackground="#cbd5e1",
+            selectbackground=BLUE, selectforeground="#ffffff",
+            highlightthickness=1, highlightbackground="#1e293b",
             font=tkfont.nametofont("TkFixedFont"), height=8)
         self.trouble_lines_text.grid(row=0, column=0, sticky="nsew")
         trouble_scroll = ttk.Scrollbar(self._trouble_lines_frame, orient="vertical",
-                                        command=self.trouble_lines_text.yview)
+                                        command=self.trouble_lines_text.yview,
+                                        style="Dark.Vertical.TScrollbar")
         self.trouble_lines_text.configure(yscrollcommand=trouble_scroll.set)
         trouble_scroll.grid(row=0, column=1, sticky="ns")
         self._trouble_lines_frame.grid_remove()
@@ -5974,8 +6022,7 @@ class MinecraftServerPage(BasePage):
             on_finish=self._show_usage, on_error=self._usage_failed).start()
 
     def _set_usage_badge(self, text, kind):
-        bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
-        self.usage_badge.configure(text=text, bg=bg, fg=fg)
+        paint_badge(self.usage_badge, text, kind)
 
     def _show_usage(self, report):
         self._usage_busy = False
@@ -6192,10 +6239,12 @@ class ModerationPage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "Moderation",
                          "See who is banned or muted, kick, ban or mute a player, announce "
-                         "something to everyone playing, and read what was done from this app.",
+                         "something to everyone playing, read what was done from this app, or "
+                         "moderate in your own StaffPanel web panel.",
                          links=("moderation", MINECRAFT_LINKS))
         self._rows = []
         self._busy = False
+        self._staffpanel = None
 
         row0 = ttk.Frame(self.body)
         row0.grid(row=0, column=0, sticky="ew")
@@ -6207,10 +6256,40 @@ class ModerationPage(BasePage):
         self.browse_btn.grid(row=0, column=2)
         row0.columnconfigure(1, weight=1)
 
+        panel_card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 12))
+        panel_card.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        panel_card.columnconfigure(0, weight=1)
+        ttk.Label(panel_card, text="StaffPanel — moderation in your browser",
+                  style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        self.staffpanel_badge = make_badge(panel_card)
+        self.staffpanel_badge.grid(row=0, column=1, sticky="e")
+        self.staffpanel_var = tk.StringVar(value="Checking whether StaffPanel is installed…")
+        ttk.Label(panel_card, textvariable=self.staffpanel_var, style="CardMuted.TLabel",
+                  wraplength=760, justify="left").grid(row=1, column=0, columnspan=2, sticky="w",
+                                                       pady=(8, 0))
+        self.staffpanel_address_var = tk.StringVar(value="")
+        ttk.Label(panel_card, textvariable=self.staffpanel_address_var, style="Card.TLabel",
+                  wraplength=760, justify="left").grid(row=2, column=0, columnspan=2, sticky="w",
+                                                       pady=(6, 0))
+        panel_buttons = ttk.Frame(panel_card, style="CardInner.TFrame")
+        panel_buttons.grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        self.panel_install_btn = ttk.Button(panel_buttons, text="Install StaffPanel",
+                                             command=self.install_staffpanel)
+        self.panel_install_btn.grid(row=0, column=0)
+        self.panel_file_btn = ttk.Button(panel_buttons, text="Install from file…",
+                                          command=self.install_staffpanel_from_file)
+        self.panel_file_btn.grid(row=0, column=1, padx=(8, 0))
+        self.panel_open_btn = ttk.Button(panel_buttons, text="Open StaffPanel",
+                                          style="Big.TButton", command=self.open_staffpanel)
+        self.panel_open_btn.grid(row=0, column=2, padx=(8, 0))
+        self.panel_copy_btn = ttk.Button(panel_buttons, text="Copy address",
+                                          command=self.copy_staffpanel_address)
+        self.panel_copy_btn.grid(row=0, column=3, padx=(8, 0))
+
         ttk.Label(self.body, text="Bans and mutes", font=FONT_BOLD).grid(
-            row=1, column=0, sticky="w", pady=(12, 4))
+            row=2, column=0, sticky="w", pady=(12, 4))
         list_frame = ttk.Frame(self.body)
-        list_frame.grid(row=2, column=0, sticky="ew")
+        list_frame.grid(row=3, column=0, sticky="ew")
         self.listbox = tk.Listbox(list_frame, height=4, font=FONT_SMALL, activestyle="none",
                                    exportselection=False)
         list_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.listbox.yview)
@@ -6221,7 +6300,7 @@ class ModerationPage(BasePage):
         self.listbox.bind("<<ListboxSelect>>", lambda _event: self._update_buttons())
 
         row3 = ttk.Frame(self.body)
-        row3.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        row3.grid(row=4, column=0, sticky="w", pady=(6, 0))
         self.refresh_btn = ttk.Button(row3, text="Refresh", command=self.refresh)
         self.refresh_btn.grid(row=0, column=0)
         self.lift_btn = ttk.Button(row3, text="Unban or unmute selected",
@@ -6229,7 +6308,7 @@ class ModerationPage(BasePage):
         self.lift_btn.grid(row=0, column=1, padx=(8, 0))
 
         card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 12))
-        card.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        card.grid(row=5, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(card, text="Player:", style="Card.TLabel").grid(row=0, column=0, sticky="w")
         self.player_var = tk.StringVar(value="")
         self.player_entry = ttk.Entry(card, textvariable=self.player_var, width=16)
@@ -6262,7 +6341,7 @@ class ModerationPage(BasePage):
         self.unmute_btn.grid(row=0, column=3, padx=(8, 0))
 
         row5 = ttk.Frame(self.body)
-        row5.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        row5.grid(row=6, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(row5, text="Message to everyone:").grid(row=0, column=0)
         self.message_var = tk.StringVar(value="")
         self.message_entry = ttk.Entry(row5, textvariable=self.message_var)
@@ -6274,9 +6353,9 @@ class ModerationPage(BasePage):
         row5.columnconfigure(1, weight=1)
 
         ttk.Label(self.body, text="Action log", font=FONT_BOLD).grid(
-            row=6, column=0, sticky="w", pady=(12, 4))
+            row=7, column=0, sticky="w", pady=(12, 4))
         log_frame = ttk.Frame(self.body)
-        log_frame.grid(row=7, column=0, sticky="ew")
+        log_frame.grid(row=8, column=0, sticky="ew")
         self.action_log = tk.Listbox(log_frame, height=5, font=FONT_SMALL, activestyle="none",
                                       exportselection=False)
         log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.action_log.yview)
@@ -6291,7 +6370,145 @@ class ModerationPage(BasePage):
 
     def _action_buttons(self):
         return [self.refresh_btn, self.kick_btn, self.ban_btn, self.mute_btn,
-                self.unmute_btn, self.announce_btn]
+                self.unmute_btn, self.announce_btn, self.panel_install_btn,
+                self.panel_file_btn, self.panel_open_btn, self.panel_copy_btn]
+
+    def _server_running(self):
+        page = getattr(self.app, "pages", {}).get("server")
+        return bool(page is not None and (page.server.running or page._service_running()))
+
+    def _set_panel_badge(self, text, kind):
+        paint_badge(self.staffpanel_badge, text, kind)
+
+    def _update_panel_buttons(self):
+        state = self._staffpanel or {}
+        ready = bool(state.get("enabled")) and bool(state.get("panel_enabled"))
+        busy = self._busy
+        self.panel_install_btn.state(["!disabled"] if not busy else ["disabled"])
+        self.panel_file_btn.state(["!disabled"] if not busy else ["disabled"])
+        can_open = ready and not busy and (state.get("remote") or self._server_running())
+        self.panel_open_btn.state(["!disabled"] if can_open else ["disabled"])
+        self.panel_copy_btn.state(["!disabled"] if ready and not busy else ["disabled"])
+
+    def refresh_staffpanel(self):
+        """Say whether StaffPanel is installed and where its web panel is, and set the buttons."""
+        state = be.staffpanel_state(self._server_folder())
+        self._staffpanel = state
+        running = self._server_running()
+        if not state["installed"]:
+            self._set_panel_badge("Not installed", "info")
+            self.staffpanel_var.set(
+                "Use your own StaffPanel plugin for moderation: bans, mutes, kicks, warnings, "
+                "appeals and player history in a web panel that runs on this server. Press "
+                "“Install StaffPanel” to put it in the plugins folder.")
+            self.staffpanel_address_var.set("")
+        elif not state["enabled"]:
+            self._set_panel_badge("Switched off", "warn")
+            self.staffpanel_var.set(
+                "StaffPanel is in the plugins folder but switched off. Switch it on under "
+                "Minecraft plugins, then restart the server.")
+            self.staffpanel_address_var.set("")
+        elif not state["panel_enabled"]:
+            self._set_panel_badge("Panel is off", "warn")
+            self.staffpanel_var.set(
+                "StaffPanel is installed, but its web panel is switched off in "
+                "plugins/StaffPanel/config.yml (panel.enabled: false).")
+            self.staffpanel_address_var.set("")
+        else:
+            label = f"StaffPanel {state['version']}" if state["version"] else "StaffPanel"
+            self._set_panel_badge("Installed", "ok")
+            text = (f"{label} is installed. Kick, ban, mute and unmute on this page go through "
+                    "StaffPanel, so every punishment shows up in your panel.")
+            if not state["started"]:
+                text += (" The first time you sign in, use admin and changeme, and change the "
+                         "password at once.")
+            self.staffpanel_var.set(text)
+            if state["remote"]:
+                self.staffpanel_address_var.set(
+                    f"Your panel: {state['site_url']}  (on this computer: {state['local_url']})")
+            elif running:
+                self.staffpanel_address_var.set(
+                    f"Open your panel at {state['local_url']}  ·  from another device at home: "
+                    f"{state['network_url']}")
+            else:
+                self.staffpanel_address_var.set(
+                    f"Start the Minecraft server to use your panel — it will be at "
+                    f"{state['local_url']}.")
+        self._update_panel_buttons()
+
+    def _install_panel_note(self):
+        if self._server_running():
+            return "Restart the Minecraft server to load it."
+        return "It will be loaded the next time the server starts."
+
+    def _flag_plugin_page(self, result):
+        """The jar in the plugins folder changed, so the plugins page flags a restart."""
+        page = getattr(self.app, "pages", {}).get("minecraft")
+        if page is None or not result.get("filename"):
+            return
+        if hasattr(page, "_mark_changed"):
+            page._mark_changed(result["filename"])
+            if page.winfo_ismapped():
+                page.refresh_installed()
+
+    def install_staffpanel(self):
+        if self._busy:
+            return
+        folder = self._server_folder()
+        restart = self._install_panel_note()
+
+        def done(result):
+            self._flag_plugin_page(result)
+            label = f"StaffPanel {result['version']}" if result.get("version") else "StaffPanel"
+            return f"{label} was installed into the plugins folder. {restart}"
+
+        self._run(lambda emit: be.install_staffpanel(folder, emit),
+                  "Downloading StaffPanel from GitHub… Please wait.", done)
+
+    def install_staffpanel_from_file(self):
+        if self._busy:
+            return
+        chosen = filedialog.askopenfilename(
+            title="Choose the StaffPanel plugin jar",
+            filetypes=[("StaffPanel jar", "*.jar"), ("All files", "*.*")])
+        if not chosen:
+            return
+        folder = self._server_folder()
+        restart = self._install_panel_note()
+
+        def done(result):
+            self._flag_plugin_page(result)
+            label = f"StaffPanel {result['version']}" if result.get("version") else "StaffPanel"
+            return f"{label} was installed into the plugins folder. {restart}"
+
+        self._run(lambda emit: be.install_staffpanel_from_file(folder, chosen, emit),
+                  "Installing the StaffPanel jar you chose…", done)
+
+    def open_staffpanel(self):
+        state = self._staffpanel or {}
+        if not state.get("enabled") or not state.get("panel_enabled"):
+            self.set_status("Install StaffPanel first.", "warn")
+            return
+        if not state.get("remote") and not self._server_running():
+            self.set_status("Start the Minecraft server first, then open StaffPanel.", "warn")
+            return
+        url = state["open_url"]
+        try:
+            webbrowser.open(url)
+        except Exception as exc:
+            self.set_status(f"The browser could not be opened: {exc}", "bad")
+            return
+        self.set_status(f"StaffPanel is opening in your browser at {url}", "ok")
+
+    def copy_staffpanel_address(self):
+        state = self._staffpanel or {}
+        if not state.get("enabled") or not state.get("panel_enabled"):
+            self.set_status("Install StaffPanel first.", "warn")
+            return
+        address = state["share_url"]
+        self.clipboard_clear()
+        self.clipboard_append(address)
+        self.set_status(f"Panel address copied: {address}", "ok")
 
     def _server_folder(self):
         return os.path.expanduser(self.folder_var.get().strip() or "~")
@@ -6310,8 +6527,11 @@ class ModerationPage(BasePage):
         self.refresh()
 
     def _poll(self):
-        if self.winfo_ismapped() and not self._busy and be.overdue_moderation():
-            self.refresh()
+        if self.winfo_ismapped() and not self._busy:
+            if be.overdue_moderation():
+                self.refresh()
+            else:
+                self.refresh_staffpanel()
         self.after(10000, self._poll)
 
     def refresh(self):
@@ -6355,6 +6575,7 @@ class ModerationPage(BasePage):
         for entry in be.read_action_log():
             self.action_log.insert("end", be.log_line(entry))
         self._update_buttons()
+        self.refresh_staffpanel()
 
     def _selected_row(self):
         selection = self.listbox.curselection()
@@ -7328,11 +7549,12 @@ HELP_TOPICS = (
     },
     {
         "question": "I forgot the website password",
-        "answer": ("On the My website page, under Lock down, type the name you want and a new "
-                   "password, then press “Set password”; the new password is asked for the next "
-                   "time you press “Start showing my website”. If you cannot open the site at all, "
-                   "press “Remove password” to let people in without one. Only a scrambled copy "
-                   "of the password is kept in the app's config, so nobody can read it back."),
+        "answer": ("On the My website page, under Lock down, type the name and a new password, "
+                   "then press “Add this person”; the new password is asked for the next time you "
+                   "press “Start showing my website”. If you cannot open the site at all, choose "
+                   "the person on the list and press “Remove chosen person” to let them in "
+                   "without a password. Only a scrambled copy of each password is kept in the "
+                   "app's config, so nobody can read it back."),
         "page": ("website", "Open the My website page"),
     },
     {
@@ -7387,9 +7609,10 @@ class HelpPage(BasePage):
             card.grid(row=index, column=0, sticky="ew", pady=(0, 10))
             card.columnconfigure(0, weight=1)
             header = tk.Button(card, text=f"▸  {topic['question']}", font=FONT_BOLD,
-                               bg=CARD_BG, fg=TEXT, activebackground="#eef2f8",
+                               bg=CARD_BG, fg=TEXT, activebackground="#eef4ff",
                                activeforeground=TEXT, relief="flat", bd=0, anchor="w",
-                               cursor="hand2", command=lambda i=index: self.toggle(i))
+                               padx=4, pady=3, highlightthickness=0, cursor="hand2",
+                               command=lambda i=index: self.toggle(i))
             header.grid(row=0, column=0, sticky="ew")
             answer_box = ttk.Frame(card, style="CardInner.TFrame")
             answer_box.grid(row=1, column=0, sticky="ew", pady=(10, 0))

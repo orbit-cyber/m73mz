@@ -3117,6 +3117,332 @@ class PlayitAgent:
             thread.join(timeout=25)
 
 
+# -------------------------------------------------- staff panel (StaffPanel plugin)
+
+STAFFPANEL_REPO = "orbit-cyber/StaffPanel"
+STAFFPANEL_RELEASE_API = f"https://api.github.com/repos/{STAFFPANEL_REPO}/releases/tags/latest"
+STAFFPANEL_RELEASES_PAGE = f"https://github.com/{STAFFPANEL_REPO}/releases/latest"
+STAFFPANEL_PLUGIN_NAME = "StaffPanel"
+STAFFPANEL_DEFAULT_PORT = 8724
+
+
+def _staffpanel_plugins_dir(server_folder):
+    return os.path.join(os.path.expanduser(server_folder), "plugins")
+
+
+def _staffpanel_jars(plugins_dir):
+    """Every StaffPanel jar in a plugins folder, switched on or off."""
+    found = []
+    try:
+        names = sorted(os.listdir(plugins_dir))
+    except OSError:
+        return found
+    for name in names:
+        if not os.path.isfile(os.path.join(plugins_dir, name)):
+            continue
+        if name.endswith(".jar.disabled"):
+            stem, enabled = name[:-len(".jar.disabled")], False
+        elif name.endswith(".jar"):
+            stem, enabled = name[:-len(".jar")], True
+        else:
+            continue
+        if stem.lower().startswith(STAFFPANEL_PLUGIN_NAME.lower()):
+            found.append({"filename": name, "enabled": enabled,
+                          "version": _staffpanel_version(stem)})
+    return found
+
+
+def _staffpanel_version(stem):
+    """The version written in a jar name like StaffPanel-1.11.0, or ""."""
+    match = re.match(r"(?i)staffpanel[-_ ]*([0-9][0-9A-Za-z._-]*)", stem)
+    return match.group(1) if match else ""
+
+
+def _yaml_scalars(path):
+    """The simple "key: value" lines of a YAML file as nested dicts.
+
+    Enough for StaffPanel's config.yml: nesting comes from indentation, lists and
+    multi-line values are skipped, which is all the panel settings need.
+    """
+    values = {}
+    stack = [(-1, values)]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return values
+    for raw in lines:
+        line = raw.rstrip("\r\n").rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("- "):
+            continue
+        if ":" not in stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        key, _, rest = stripped.partition(":")
+        key, rest = key.strip(), rest.strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if not stack:
+            stack = [(-1, values)]
+        holder = stack[-1][1]
+        if rest == "":
+            holder[key] = {}
+            stack.append((indent, holder[key]))
+        else:
+            holder[key] = _yaml_scalar(rest)
+    return values
+
+
+def _yaml_scalar(text):
+    if text[:1] in ("'", '"'):
+        quote = text[0]
+        end = text.find(quote, 1)
+        if end > 0:
+            return text[1:end]
+    return text.split(" #")[0].strip()
+
+
+def _yaml_flag(value, default=False):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("true", "yes", "on", "1")
+
+
+def _staffpanel_port(value):
+    try:
+        port = int(str(value).strip())
+    except (TypeError, ValueError):
+        return STAFFPANEL_DEFAULT_PORT
+    return port if 1 <= port <= 65535 else STAFFPANEL_DEFAULT_PORT
+
+
+def staffpanel_state(server_folder):
+    """Whether StaffPanel is installed and where its web panel can be opened."""
+    folder = os.path.expanduser(server_folder)
+    plugins_dir = _staffpanel_plugins_dir(folder)
+    jars = _staffpanel_jars(plugins_dir)
+    enabled = [item for item in jars if item["enabled"]]
+    chosen = (enabled or jars or [None])[0]
+    data_dir = os.path.join(plugins_dir, STAFFPANEL_PLUGIN_NAME)
+    config = _yaml_scalars(os.path.join(data_dir, "config.yml"))
+    panel = config.get("panel") if isinstance(config.get("panel"), dict) else {}
+    remote = panel.get("remote") if isinstance(panel.get("remote"), dict) else {}
+    port = _staffpanel_port(panel.get("port"))
+    site_url = str(remote.get("site-url") or "").strip()
+    if not site_url.startswith(("https://", "http://")):
+        site_url = ""
+    remote_on = _yaml_flag(remote.get("enabled")) and bool(site_url)
+    local_url = f"http://127.0.0.1:{port}/"
+    network_url = f"http://{lan_address()}:{port}/"
+    return {
+        "installed": bool(jars),
+        "enabled": bool(enabled),
+        "jar": chosen["filename"] if chosen else "",
+        "version": chosen["version"] if chosen else "",
+        "panel_enabled": _yaml_flag(panel.get("enabled"), True),
+        "port": port,
+        "remote": remote_on,
+        "site_url": site_url,
+        "local_url": local_url,
+        "network_url": network_url,
+        "open_url": site_url if remote_on else local_url,
+        "share_url": site_url if remote_on else network_url,
+        "started": os.path.isfile(os.path.join(data_dir, "staff.json")),
+    }
+
+
+def _github_json(url, emit):
+    emit(f"GET {url}")
+    request = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "application/vnd.github+json",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise RuntimeError(
+                f"GitHub has nothing published at {STAFFPANEL_REPO} for this account — the "
+                f"project may be private. Download a {STAFFPANEL_PLUGIN_NAME} jar from "
+                f"{STAFFPANEL_RELEASES_PAGE} and press “Install from file…”") from exc
+        raise RuntimeError(f"GitHub answered HTTP {exc.code}.") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"GitHub could not be reached: {exc.reason}") from exc
+
+
+def staffpanel_release(emit):
+    """The newest StaffPanel jar published on the project's GitHub release."""
+    data = _github_json(STAFFPANEL_RELEASE_API, emit)
+    assets = data.get("assets") if isinstance(data, dict) else None
+    for asset in assets or []:
+        if not isinstance(asset, dict):
+            continue
+        name = os.path.basename(str(asset.get("name") or ""))
+        url = str(asset.get("browser_download_url") or "")
+        if (name.lower().startswith(STAFFPANEL_PLUGIN_NAME.lower())
+                and name.endswith(".jar") and url.startswith("https://")):
+            return {"filename": name, "url": url, "size": int(asset.get("size") or 0)}
+    raise RuntimeError("The newest StaffPanel release has no jar attached. Download a "
+                       f"{STAFFPANEL_PLUGIN_NAME} jar from {STAFFPANEL_RELEASES_PAGE} and "
+                       "press “Install from file…”.")
+
+
+def _remove_other_staffpanel_jars(plugins_dir, keep, emit):
+    removed = []
+    for item in _staffpanel_jars(plugins_dir):
+        if item["filename"] == keep:
+            continue
+        try:
+            os.remove(os.path.join(plugins_dir, item["filename"]))
+        except OSError:
+            continue
+        removed.append(item["filename"])
+        emit(f"Removed older copy {item['filename']}")
+    return removed
+
+
+def install_staffpanel(server_folder, emit=None):
+    """Download the newest StaffPanel jar from GitHub into <server>/plugins."""
+    say = emit if emit is not None else (lambda _line: None)
+    plugins_dir = _staffpanel_plugins_dir(server_folder)
+    os.makedirs(plugins_dir, exist_ok=True)
+    release = staffpanel_release(say)
+    filename = release["filename"]
+    say(f"Downloading {filename} ({release['size'] // 1024} KB)…")
+    _download(release["url"], os.path.join(plugins_dir, filename), say)
+    replaced = _remove_other_staffpanel_jars(plugins_dir, filename, say)
+    version = _staffpanel_version(filename[:-len(".jar")])
+    say(f"Saved {os.path.join(plugins_dir, filename)}")
+    log_action("plugin", f"Installed StaffPanel {version}".strip())
+    return {"filename": filename, "version": version, "replaced": replaced}
+
+
+def _check_staffpanel_jar(path):
+    """Make sure a chosen jar really is the StaffPanel plugin."""
+    try:
+        with zipfile.ZipFile(path) as jar:
+            text = jar.read("plugin.yml").decode("utf-8", "replace")
+    except (zipfile.BadZipFile, KeyError, OSError):
+        raise ValueError("That file is not a Minecraft plugin jar: there is no plugin.yml "
+                         "inside it.")
+    match = re.search(r"(?m)^name:\s*['\"]?([^'\"\s#]+)", text)
+    if not match or match.group(1).lower() != STAFFPANEL_PLUGIN_NAME.lower():
+        raise ValueError("That jar is not StaffPanel. Choose the StaffPanel jar its project "
+                         "publishes.")
+
+
+def install_staffpanel_from_file(server_folder, source_path, emit=None):
+    """Copy a StaffPanel jar picked on this computer into <server>/plugins."""
+    say = emit if emit is not None else (lambda _line: None)
+    source = os.path.abspath(os.path.expanduser(str(source_path or "")))
+    if not os.path.isfile(source):
+        raise FileNotFoundError("That file could not be found.")
+    filename = os.path.basename(source)
+    if not filename.lower().endswith(".jar"):
+        raise ValueError("Choose a StaffPanel .jar file.")
+    _check_staffpanel_jar(source)
+    plugins_dir = _staffpanel_plugins_dir(server_folder)
+    os.makedirs(plugins_dir, exist_ok=True)
+    target = os.path.join(plugins_dir, filename)
+    if os.path.abspath(source) != os.path.abspath(target):
+        shutil.copyfile(source, target)
+        say(f"Copied {source} to {target}")
+    replaced = _remove_other_staffpanel_jars(plugins_dir, filename, say)
+    version = _staffpanel_version(filename[:-len(".jar")])
+    log_action("plugin", f"Installed StaffPanel {version}".strip())
+    return {"filename": filename, "version": version, "replaced": replaced}
+
+
+def staffpanel_ready(server_folder):
+    """True when a switched-on StaffPanel jar is in the server's plugins folder."""
+    return any(item["enabled"]
+               for item in _staffpanel_jars(_staffpanel_plugins_dir(server_folder)))
+
+
+def _entry_number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def staffpanel_punishments(server_folder):
+    """The StaffPanel bans and mutes still in force, newest first."""
+    path = os.path.join(_staffpanel_plugins_dir(server_folder), STAFFPANEL_PLUGIN_NAME,
+                        "punishments.json")
+    now = time.time() * 1000.0
+    rows = []
+    for entry in _read_json_list(path):
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("type") or "").strip().lower()
+        if kind not in ("ban", "mute"):
+            continue
+        if entry.get("active") is False or entry.get("revokedBy"):
+            continue
+        expires = _entry_number(entry.get("expiresAt"))
+        if expires and expires <= now:
+            continue
+        name = str(entry.get("player") or "").strip()
+        if not name:
+            continue
+        rows.append({
+            "id": str(entry.get("id") or ""),
+            "kind": kind,
+            "name": name,
+            "reason": _clean_text(entry.get("reason")) or "No reason given",
+            "until": expires / 1000.0 if expires else None,
+            "by": _clean_text(entry.get("staff")),
+            "created": _entry_number(entry.get("createdAt")),
+        })
+    rows.sort(key=lambda item: item["created"], reverse=True)
+    for row in rows:
+        del row["created"]
+    return rows
+
+
+def staffpanel_punishment_id(server_folder, player, kind):
+    """The id of the StaffPanel punishment in force for a player, or "" when none."""
+    wanted = str(player or "").strip().lower()
+    for row in staffpanel_punishments(server_folder):
+        if row["kind"] == kind and row["name"].lower() == wanted and row["id"]:
+            return row["id"]
+    return ""
+
+
+def _rcon_staffpanel(server_folder, command, emit, ok_words):
+    """Send a StaffPanel command over RCON and fail when StaffPanel did not do it."""
+    reply = _rcon(server_folder, command, emit, strict=True)
+    plain = re.sub(r"§.", "", reply or "").lower()
+    if not any(word in plain for word in ok_words):
+        raise RconError(f"StaffPanel answered: {(reply or '').strip() or 'nothing'}. "
+                        "Restart the Minecraft server if StaffPanel was just installed.")
+    return reply
+
+
+def _staffpanel_duration(hours):
+    """A length StaffPanel understands: 1h, 1d, 7d, 30d or perm."""
+    if not hours:
+        return "perm"
+    try:
+        number = float(hours)
+    except (TypeError, ValueError):
+        return "perm"
+    known = {1: "1h", 24: "1d", 168: "7d", 720: "30d"}
+    if number in known:
+        return known[number]
+    minutes = int(round(number * 60))
+    if minutes <= 0:
+        return "perm"
+    if minutes % 60 == 0:
+        return f"{minutes // 60}h"
+    return f"{minutes}m"
+
+
 # -------------------------------------------------- minecraft moderation
 
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "m73mz")
@@ -3271,6 +3597,19 @@ def read_moderation_list(server_folder):
             "until": stored.get("until") or None,
             "by": _clean_text(stored.get("by")),
         })
+    seen = {(row["kind"], row["name"].lower()) for row in rows}
+    for item in staffpanel_punishments(server_folder):
+        key = (item["kind"], item["name"].lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            "kind": item["kind"],
+            "name": item["name"],
+            "reason": item["reason"],
+            "until": item["until"],
+            "by": item["by"],
+        })
     rows.sort(key=lambda item: (item["kind"], item["name"].lower()))
     return rows
 
@@ -3278,9 +3617,14 @@ def read_moderation_list(server_folder):
 def kick_player(server_folder, player, reason="", operator=None, emit=None):
     player = check_player_name(player)
     reason = _clean_text(reason)
-    command = f"kick {player}" + (f" {reason}" if reason else "")
-    reply = _rcon(server_folder, command, emit, strict=True)
-    log_action("kick", f"{player}" + (f" — {reason}" if reason else ""), operator)
+    detail = f"{player}" + (f" — {reason}" if reason else "")
+    if staffpanel_ready(server_folder):
+        command = f"punish {player} kick perm {reason or 'No reason given'}"
+        reply = _rcon_staffpanel(server_folder, command, emit, ("applied to",))
+    else:
+        command = f"kick {player}" + (f" {reason}" if reason else "")
+        reply = _rcon(server_folder, command, emit, strict=True)
+    log_action("kick", detail, operator)
     return reply
 
 
@@ -3289,10 +3633,15 @@ def ban_player(server_folder, player, reason="", hours=None, operator=None, emit
     player = check_player_name(player)
     reason = _clean_text(reason)
     operator = operator or operator_name()
-    command = f"ban {player}" + (f" {reason}" if reason else "")
-    _rcon(server_folder, command, emit, strict=True)
     until = time.time() + float(hours) * 3600 if hours else None
-    _set_moderation_entry("bans", player, until, reason, operator)
+    if staffpanel_ready(server_folder):
+        command = (f"punish {player} ban {_staffpanel_duration(hours)} "
+                   f"{reason or 'No reason given'}")
+        _rcon_staffpanel(server_folder, command, emit, ("applied to",))
+    else:
+        command = f"ban {player}" + (f" {reason}" if reason else "")
+        _rcon(server_folder, command, emit, strict=True)
+        _set_moderation_entry("bans", player, until, reason, operator)
     detail = f"{player}" + (f" — {reason}" if reason else "")
     detail += f" (until {format_time(until)})" if until else " (until unbanned)"
     log_action("ban", detail, operator)
@@ -3301,6 +3650,14 @@ def ban_player(server_folder, player, reason="", hours=None, operator=None, emit
 
 def pardon_player(server_folder, player, operator=None, emit=None):
     player = check_player_name(player)
+    if staffpanel_ready(server_folder):
+        punishment = staffpanel_punishment_id(server_folder, player, "ban")
+        if punishment:
+            reply = _rcon_staffpanel(server_folder, f"unpunish {punishment} lifted from the app",
+                                     emit, ("revoked", "reversed"))
+            _drop_moderation_entry("bans", player)
+            log_action("unban", player, operator)
+            return reply
     reply = _rcon(server_folder, f"pardon {player}", emit, strict=True)
     _drop_moderation_entry("bans", player)
     log_action("unban", player, operator)
@@ -3312,10 +3669,15 @@ def mute_player(server_folder, player, reason="", hours=None, operator=None, emi
     player = check_player_name(player)
     reason = _clean_text(reason)
     operator = operator or operator_name()
-    command = f"mute {player}" + (f" {reason}" if reason else "")
-    _rcon(server_folder, command, emit)
     until = time.time() + float(hours) * 3600 if hours else None
-    _set_moderation_entry("mutes", player, until, reason, operator)
+    if staffpanel_ready(server_folder):
+        command = (f"punish {player} mute {_staffpanel_duration(hours)} "
+                   f"{reason or 'No reason given'}")
+        _rcon_staffpanel(server_folder, command, emit, ("applied to",))
+    else:
+        command = f"mute {player}" + (f" {reason}" if reason else "")
+        _rcon(server_folder, command, emit)
+        _set_moderation_entry("mutes", player, until, reason, operator)
     detail = f"{player}" + (f" — {reason}" if reason else "")
     detail += f" (until {format_time(until)})" if until else " (until unmuted)"
     log_action("mute", detail, operator)
@@ -3324,6 +3686,14 @@ def mute_player(server_folder, player, reason="", hours=None, operator=None, emi
 
 def unmute_player(server_folder, player, operator=None, emit=None):
     player = check_player_name(player)
+    if staffpanel_ready(server_folder):
+        punishment = staffpanel_punishment_id(server_folder, player, "mute")
+        if punishment:
+            reply = _rcon_staffpanel(server_folder, f"unpunish {punishment} lifted from the app",
+                                     emit, ("revoked", "reversed"))
+            _drop_moderation_entry("mutes", player)
+            log_action("unmute", player, operator)
+            return reply
     reply = _rcon(server_folder, f"unmute {player}", emit)
     _drop_moderation_entry("mutes", player)
     log_action("unmute", player, operator)
