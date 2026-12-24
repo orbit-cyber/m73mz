@@ -2226,6 +2226,33 @@ def update_plugin(server_folder, mc_version, project_id, filename, emit):
     return new_name
 
 
+def update_all_plugins(server_folder, mc_version, updates, emit):
+    """Update each plugin in updates in turn, carrying on when one of them fails.
+
+    Each entry is what check_plugin_updates reports: the plugin's name, filename,
+    project_id and the newer version. Every plugin is updated the same way update_plugin
+    does, keeping the old jar as a copy ending in .old and staying on or off as it was.
+    Returns {'updated': [...], 'failed': [...]} naming each plugin that was updated
+    (with the version and jar now in place) and each one that could not be.
+    """
+    updated, failed = [], []
+    for update in updates or []:
+        filename = update.get("filename", "")
+        name = update.get("name") or _plugin_name(filename)
+        emit(f"Updating {name}…")
+        try:
+            new_name = update_plugin(server_folder, mc_version, update.get("project_id", ""),
+                                     filename, emit)
+        except Exception as exc:
+            emit(f"Could not update {name}: {exc}")
+            failed.append({"name": name, "filename": filename, "error": str(exc)})
+            continue
+        updated.append({"name": name, "filename": filename, "new_filename": new_name,
+                        "latest": update.get("latest", "")})
+    emit(f"{len(updated)} plugin(s) updated, {len(failed)} failed.")
+    return {"updated": updated, "failed": failed}
+
+
 # ------------------------------------------------------ minecraft players
 
 PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,16}$")
@@ -6124,6 +6151,8 @@ def run_scheduled_jobs(jobs, site_folder, server_folder, emit=None, restart=None
         say(f"{SCHEDULE_JOB_NAMES[job]}: {detail}")
         if job == "restart":
             log_action("restart", f"Skipped — {detail}" if skipped else detail)
+        elif job in ("scan", "checkup"):
+            log_action(job, detail)
     return results
 
 

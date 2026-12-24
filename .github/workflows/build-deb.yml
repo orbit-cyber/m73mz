@@ -54,6 +54,8 @@ jobs:
           assert plugins.check_updates_btn.cget('text') == 'Check for updates'
           assert plugins.update_btn.cget('text') == 'Update selected plugin'
           assert plugins.update_btn.instate(['disabled']), 'no update can be picked before a check'
+          assert plugins.update_all_btn.cget('text') == 'Update all plugins'
+          assert plugins.update_all_btn.instate(['disabled']), 'no update can be run before a check'
           server_page = app.pages['server']
           assert server_page.memory_var.get() == '2 GB', server_page.memory_var.get()
           assert list(server_page.memory_box.cget('values')) == ['1 GB', '2 GB', '4 GB', '6 GB']
@@ -1080,6 +1082,57 @@ jobs:
           report = backend.check_plugin_updates(folder, '1.21.1', ignore)
           assert report['failed'] == ['Example-1.2'], report
           assert report['updates'] == [], report
+
+          # Update all plugins updates each one in turn, keeps the old jars, keeps each
+          # plugin switched on or off as it was, and carries on past a failure.
+          all_folder = tempfile.mkdtemp()
+          all_plugins = os.path.join(all_folder, 'plugins')
+          os.makedirs(all_plugins)
+          open(os.path.join(all_plugins, 'Broken-1.0.jar'), 'w').write('old broken')
+          open(os.path.join(all_plugins, 'One-1.0.jar'), 'w').write('old one')
+          open(os.path.join(all_plugins, 'Two-1.0.jar.disabled'), 'w').write('old two')
+          with open(os.path.join(all_plugins, backend.PLUGIN_INDEX), 'w') as fh:
+              json.dump({'Broken-1.0.jar': 'A3', 'One-1.0.jar': 'A1',
+                         'Two-1.0.jar.disabled': 'A2'}, fh)
+
+          def all_get(url, emit):
+              for project, version, filename in (
+                      ('A1', '1.5', 'One-1.5.jar'),
+                      ('A2', '2.5', 'Two-2.5.jar'),
+                      ('A3', '3.5', 'Broken-3.5.jar')):
+                  if '/project/' + project + '/' in url:
+                      return [{'version_type': 'release', 'version_number': version,
+                               'files': [{'filename': filename,
+                                          'url': 'https://cdn/' + filename.lower(),
+                                          'size': 10}]}]
+              return []
+
+          def all_download(url, destination, emit, progress=None):
+              if 'broken-3.5.jar' in url:
+                  raise OSError('download failed')
+              open(destination, 'w').write('new ' + os.path.basename(url))
+
+          backend._modrinth_get = all_get
+          backend._download = all_download
+          report = backend.check_plugin_updates(all_folder, '1.21.1', ignore)
+          assert [u['name'] for u in report['updates']] == [
+              'Broken-1.0', 'One-1.0', 'Two-1.0'], report
+          result = backend.update_all_plugins(all_folder, '1.21.1', report['updates'], ignore)
+          assert [u['name'] for u in result['updated']] == ['One-1.0', 'Two-1.0'], result
+          assert result['updated'][0]['new_filename'] == 'One-1.5.jar', result
+          assert result['updated'][1]['new_filename'] == 'Two-2.5.jar.disabled', result
+          assert result['failed'][0]['name'] == 'Broken-1.0', result
+          assert 'download failed' in result['failed'][0]['error'], result
+          assert open(os.path.join(all_plugins, 'One-1.5.jar')).read() == 'new one-1.5.jar'
+          assert open(os.path.join(all_plugins, 'One-1.0.jar.old')).read() == 'old one'
+          assert not os.path.exists(os.path.join(all_plugins, 'One-1.0.jar'))
+          assert open(os.path.join(all_plugins, 'Two-2.5.jar.disabled')).read() == 'new two-2.5.jar'
+          assert open(os.path.join(all_plugins, 'Two-1.0.jar.disabled.old')).read() == 'old two'
+          assert open(os.path.join(all_plugins, 'Broken-1.0.jar')).read() == 'old broken'
+          index = backend._plugin_index(all_plugins)
+          assert index.get('One-1.5.jar') == 'A1', index
+          assert index.get('Two-2.5.jar.disabled') == 'A2', index
+          assert index.get('Broken-1.0.jar') == 'A3', index
           backend._modrinth_get = real_get
           backend._download = real_download
           print('plugin updates ok')
@@ -4694,6 +4747,123 @@ jobs:
           assert panel.missing_note_var.get() == 'No missing links or pictures were found.', \
               panel.missing_note_var.get()
           print('website link check ok')
+          app._on_close()
+          PY
+
+      - name: Test running a scheduled job now
+        run: |
+          xvfb-run -a python3 - <<'PY'
+          import os, tempfile, time, m73mz, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.AUTOSTART_DIR = os.path.join(work, 'autostart')
+          backend.BACKUP_DIR = os.path.join(work, 'Backups')
+          backend.latest_release = lambda emit=None, etag='': {
+              'version': '1.0.0', 'date': '', 'page': '', 'deb_url': '', 'deb_name': ''}
+
+          site = os.path.join(work, 'site')
+          server = os.path.join(work, 'server')
+          os.makedirs(site)
+          os.makedirs(server)
+
+          # The shared run path writes scan and checkup results to the action log too.
+          real_scan, real_checkup = backend.scan, backend.security_checkup
+          backend.scan = lambda paths, emit, quarantine=False: 0
+          backend.security_checkup = lambda server_folder=None, site_folder=None, emit=None: [
+              {'key': 'a', 'title': 'Firewall', 'status': 'pass', 'detail': 'on', 'fix': None}]
+          try:
+              results = backend.run_scheduled_jobs(['scan', 'checkup'], site, server)
+          finally:
+              backend.scan, backend.security_checkup = real_scan, real_checkup
+          assert results['scan']['ok'] and results['checkup']['ok'], results
+          logged = [entry['action'] for entry in backend.read_action_log()]
+          assert 'scan' in logged and 'checkup' in logged, logged
+
+          app = m73mz.App()
+          page = app.pages['schedule']
+
+          # Every job has its own Run now button.
+          assert list(page.job_run_buttons) == list(backend.SCHEDULE_JOB_ORDER)
+          for job, button in page.job_run_buttons.items():
+              assert button.cget('text') == 'Run now', job
+              assert button.instate(['!disabled']), job
+
+          # It works even when the schedule is off and nothing is ticked.
+          state = backend.read_schedule()
+          state.update(enabled=False, notify=True,
+                       jobs={job: False for job in backend.SCHEDULE_JOB_ORDER})
+          backend.save_schedule(state)
+          app.site_folder.set(site)
+          app.server_folder.set(server)
+          page._refresh()
+          assert not page.enabled_var.get()
+          assert not any(var.get() for var in page.job_vars.values())
+          assert all(button.instate(['!disabled'])
+                     for button in page.job_run_buttons.values())
+
+          seen, notices = [], []
+          real_run = backend.run_scheduled_jobs
+          real_notify = backend.notify_schedule_run
+
+          def fake_run(jobs, site_folder, server_folder, emit=None, restart=None):
+              seen.append((list(jobs), site_folder, server_folder, restart))
+              return {job: {'when': '2026-05-20 10:00', 'ok': True,
+                            'detail': 'No viruses were found.', 'skipped': False}
+                      for job in jobs}
+
+          backend.run_scheduled_jobs = fake_run
+          backend.notify_schedule_run = lambda results, emit=None: (
+              notices.append(dict(results)) or True)
+          try:
+              page.run_job_now('scan')
+              assert page._running, 'the job is marked as running'
+              assert all(button.instate(['disabled'])
+                         for button in page.job_run_buttons.values()), \
+                  'Run now buttons are disabled while a job runs'
+              deadline = time.time() + 5
+              while page._running and time.time() < deadline:
+                  app.update()
+                  time.sleep(0.02)
+              assert not page._running, 'the job should finish'
+              assert seen and seen[-1][0] == ['scan'], seen
+              assert seen[-1][1] == site and seen[-1][2] == server, seen
+              assert notices and 'scan' in notices[-1], notices
+              assert all(button.instate(['!disabled'])
+                         for button in page.job_run_buttons.values())
+              label = page.job_labels['scan'].cget('text')
+              assert 'Last run' in label and 'No viruses were found' in label, label
+              assert 'No viruses were found' in page.status_var.get(), page.status_var.get()
+              saved = backend.read_schedule()
+              assert saved['last']['scan']['detail'] == 'No viruses were found.', saved['last']
+              assert saved['last']['scan']['when'], saved['last']
+
+              # Restarting asks first: saying no runs nothing.
+              seen.clear()
+              prompts = []
+              real_ask = m73mz.messagebox.askyesno
+              answers = [False, True]
+              m73mz.messagebox.askyesno = lambda title, text: (
+                  prompts.append((title, text)) or answers.pop(0))
+              try:
+                  page.run_job_now('restart')
+                  assert prompts and 'Restart' in prompts[0][0], prompts
+                  assert seen == [], 'saying no should not restart the server'
+                  assert not page._running
+                  page.run_job_now('restart')
+                  deadline = time.time() + 5
+                  while page._running and time.time() < deadline:
+                      app.update()
+                      time.sleep(0.02)
+                  assert not page._running
+                  assert seen and seen[-1][0] == ['restart'], seen
+                  assert len(prompts) == 2, prompts
+              finally:
+                  m73mz.messagebox.askyesno = real_ask
+          finally:
+              backend.run_scheduled_jobs = real_run
+              backend.notify_schedule_run = real_notify
+          print('run a scheduled job now ok')
           app._on_close()
           PY
 

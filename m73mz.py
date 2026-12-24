@@ -2847,6 +2847,7 @@ class SchedulePage(BasePage):
             row=0, column=0, columnspan=2, sticky="w")
         self.job_vars = {}
         self.job_labels = {}
+        self.job_run_buttons = {}
         for index, job in enumerate(be.SCHEDULE_JOB_ORDER, 1):
             self.job_vars[job] = tk.BooleanVar(value=self._state["jobs"][job])
             ttk.Checkbutton(jobs, text=be.SCHEDULE_JOB_NAMES[job],
@@ -2856,6 +2857,10 @@ class SchedulePage(BasePage):
                                              wraplength=560, justify="left")
             self.job_labels[job].grid(row=index, column=1, sticky="w", padx=(24, 0),
                                       pady=(10, 0))
+            self.job_run_buttons[job] = ttk.Button(
+                jobs, text="Run now", command=lambda name=job: self.run_job_now(name))
+            self.job_run_buttons[job].grid(row=index, column=2, sticky="e",
+                                           padx=(16, 0), pady=(10, 0))
 
         background = ttk.Frame(page, style="Card.TFrame", padding=(18, 16))
         background.grid(row=2, column=0, sticky="ew", pady=(14, 0))
@@ -2935,6 +2940,55 @@ class SchedulePage(BasePage):
             went = "Worked" if entry.get("ok") else "Needs a look"
             label.configure(text=f"Last run {entry.get('when', '')} — {went}. "
                                  f"{entry.get('detail', '')}")
+
+    def run_job_now(self, job):
+        """Run one job straight away, even when the schedule is off or the job is not ticked."""
+        if self._running:
+            return
+        if job == "restart" and not messagebox.askyesno(
+                "Restart the Minecraft server?",
+                "Restart the Minecraft server now?\n\nPlayers who are on it will be "
+                "disconnected for a moment."):
+            return
+        site, server = self._folders()
+        self._running = True
+        self.run_job(
+            lambda emit: be.run_scheduled_jobs([job], site, server, emit,
+                                               restart=self._restart_server),
+            list(self.job_run_buttons.values()),
+            f"Running the {be.SCHEDULE_JOB_NAMES[job].lower()} now…",
+            on_finish=lambda results: self._ran_now(job, results),
+            on_error=lambda exc: self._run_now_failed(job, exc))
+
+    def _ran_now(self, job, results):
+        self._running = False
+        state = be.read_schedule()
+        be.record_schedule_run(state, results or {})
+        if job == "restart":
+            self._sync_server_page()
+        self._refresh()
+        entry = (results or {}).get(job)
+        if entry is None:
+            return
+        try:
+            be.notify_schedule_run(results, self.log.append)
+        except Exception as exc:  # a message that cannot be shown must not undo the run
+            self.log.append(f"The desktop message could not be shown: {exc}")
+        name = be.SCHEDULE_JOB_NAMES[job]
+        detail = entry.get("detail", "")
+        if entry.get("skipped"):
+            self.set_status(f"{name} skipped: {detail}", "info")
+        elif entry.get("ok"):
+            self.set_status(f"{name} finished: {detail}", "ok")
+        else:
+            self.set_status(f"{name} needs a look: {detail}", "warn")
+            self.show_details(True)
+
+    def _run_now_failed(self, job, exc):
+        self._running = False
+        self._refresh()
+        self.set_status(f"{be.SCHEDULE_JOB_NAMES[job]} could not run: {exc}", "bad")
+        self.show_details(True)
 
     def _update_timer_line(self):
         if be.timer_installed():
@@ -3074,7 +3128,7 @@ class SchedulePage(BasePage):
         jobs = be.schedule_jobs(state)
         self.run_job(lambda emit: be.run_scheduled_jobs(jobs, folders[0], folders[1], emit,
                                                          restart=self._restart_server),
-                     [],
+                     list(self.job_run_buttons.values()),
                      "Running what the schedule says…",
                      on_finish=self._ran, on_error=self._run_failed)
 
@@ -4737,6 +4791,56 @@ class MinecraftPage(BasePage):
         self._update_installed_buttons()
         self.set_status(f"The plugin could not be updated: {exc}", "bad")
 
+    def update_all(self):
+        pending = []
+        for item in self._installed_rows:
+            update = self._updates.get(item["filename"])
+            if update is not None:
+                pending.append(dict(update, filename=item["filename"]))
+        if not pending:
+            self.set_status("No plugin updates are waiting. Press “Check for updates” first.",
+                            "info")
+            return
+        version = self._version()
+        if not version:
+            self.set_status("Type the Minecraft version of your server first, for example "
+                            "1.21.1.", "warn")
+            return
+        folder = self._server_folder()
+        self._start_network_job(
+            lambda emit: be.update_all_plugins(folder, version, pending, emit),
+            f"Updating {len(pending)} plugin(s)… Please wait.",
+            self._update_all_done, self._update_all_failed)
+
+    def _update_all_done(self, result):
+        if result is None:
+            self._update_installed_buttons()
+            return
+        updated = result.get("updated") or []
+        failed = result.get("failed") or []
+        for entry in updated:
+            self._updates.pop(entry["filename"], None)
+            self._updates.pop(entry["new_filename"], None)
+            self._mark_changed(entry["new_filename"])
+        self.refresh_installed()
+        done = ", ".join(f"{entry['name']} to {entry['latest']}" for entry in updated)
+        trouble = "; ".join(f"{entry['name']} ({entry['error']})" for entry in failed)
+        if updated and failed:
+            self.set_status(
+                f"Updated {len(updated)} plugin(s): {done}. Could not update: {trouble}. "
+                f"{self._applied_hint()}", "warn")
+        elif updated:
+            self.set_status(
+                f"Updated {len(updated)} plugin(s): {done}. The old jars are kept as copies "
+                f"ending in .old. {self._applied_hint()}", "ok")
+        else:
+            self.set_status(f"No plugin could be updated. Could not update: {trouble}.",
+                            "bad")
+
+    def _update_all_failed(self, exc):
+        self._update_installed_buttons()
+        self.set_status(f"The plugins could not be updated: {exc}", "bad")
+
     def _server_running(self):
         page = self.app.pages.get("server")
         return bool(page is not None and page.server.running)
@@ -4793,6 +4897,8 @@ class MinecraftPage(BasePage):
         self.remove_btn.state(["!disabled"] if not busy else ["disabled"])
         has_update = not busy and item["filename"] in self._updates
         self.update_btn.state(["!disabled"] if has_update else ["disabled"])
+        self.update_all_btn.state(["!disabled"] if not self._job_running and self._updates
+                                   else ["disabled"])
 
     def set_selected(self, enabled):
         item = self._selected_installed()
