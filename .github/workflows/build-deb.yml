@@ -58,7 +58,9 @@ jobs:
           assert plugins.update_all_btn.instate(['disabled']), 'no update can be run before a check'
           server_page = app.pages['server']
           assert server_page.memory_var.get() == '2 GB', server_page.memory_var.get()
-          assert list(server_page.memory_box.cget('values')) == ['1 GB', '2 GB', '4 GB', '6 GB']
+          assert list(server_page.memory_box.cget('values')) == [
+              '512 MB', '1 GB', '1.5 GB', '2 GB', '3 GB', '4 GB', '6 GB', '8 GB',
+              '12 GB', '16 GB'], list(server_page.memory_box.cget('values'))
           server_page.memory_box.set('4 GB')
           assert server_page.memory_var.get() == '4 GB', server_page.memory_var.get()
           server_page.memory_box.set('2 GB')
@@ -74,6 +76,13 @@ jobs:
                   server_page.memory_warning_var.get()
           else:
               assert not server_page.memory_warning_var.get(), server_page.memory_warning_var.get()
+          server_page.memory_var.set('512 MB')
+          server_page.save_memory()
+          assert backend.server_memory() == 0.5, backend.server_memory()
+          assert server_page.memory_var.get() == '512 MB', server_page.memory_var.get()
+          server_page.memory_var.set('1.5 GB')
+          server_page.save_memory()
+          assert backend.server_memory() == 1.5, backend.server_memory()
           server_page.memory_var.set('1 GB')
           server_page.save_memory()
           assert backend.server_memory() == 1
@@ -449,6 +458,40 @@ jobs:
           assert schedule.notify_text_var.get(), 'the notification card says whether messages work'
           assert schedule.test_notify_btn.instate(['!disabled']) == \
               backend.notifications_available(), 'the test button shows only with a notifier'
+          schedule.frequency_var.set('Weekdays (Mon to Fri)')
+          schedule._frequency_changed()
+          assert schedule.weekday_box.winfo_manager() == '', 'the weekday box hides for weekdays'
+          assert schedule.monthday_frame.winfo_manager() == ''
+          schedule.frequency_var.set('Every month')
+          schedule._frequency_changed()
+          assert schedule.monthday_frame.winfo_manager() == 'grid'
+          assert schedule.weekday_box.winfo_manager() == ''
+          schedule.frequency_var.set('Every few hours')
+          schedule._frequency_changed()
+          assert schedule.interval_frame.winfo_manager() == 'grid'
+          schedule.monthday_var.set('5')
+          schedule.every_hours_var.set('6 hours')
+          schedule.time_var.set('04:30, 16:30')
+          schedule.save()
+          assert 'one starting time' in schedule.status_var.get(), schedule.status_var.get()
+          schedule.time_var.set('04:30')
+          schedule.save()
+          saved = backend.read_schedule()
+          assert saved['frequency'] == 'interval' and saved['every_hours'] == 6, saved
+          assert saved['time'] == '04:30' and saved['times'] == ['04:30'], saved
+          schedule.frequency_var.set('Every month')
+          schedule._frequency_changed()
+          schedule.time_var.set('03:00, 15:00')
+          schedule.save()
+          saved = backend.read_schedule()
+          assert saved['frequency'] == 'monthly' and saved['monthday'] == 5, saved
+          assert saved['times'] == ['03:00', '15:00'], saved
+          schedule.time_var.set('bad')
+          schedule.save()
+          assert 'HH:MM' in schedule.status_var.get(), schedule.status_var.get()
+          schedule.time_var.set('03:00')
+          schedule.enabled_var.set(False)
+          schedule.save()
           app.update()
           settings_page = app.pages['server']
           settings_page.refresh_settings()
@@ -471,6 +514,41 @@ jobs:
           assert app.pages['players'].history_refresh_btn.cget('text') == 'Refresh'
           assert app.pages['players'].played_today.heading('first', 'text') == 'First joined today'
           assert app.pages['moderation'].folder_var is app.server_folder
+          moderation = app.pages['moderation']
+          assert list(moderation.level_box.cget('values')) == [
+              'MAJOR restart', 'Regular restart', 'Minor restart'], \
+              list(moderation.level_box.cget('values'))
+          moderation.level_var.set('MAJOR restart')
+          moderation.heading_color_var.set('Red')
+          moderation.text_color_var.set('Yellow')
+          moderation.message_var.set('Server restarting now')
+          app.update()
+          assert moderation.announcer_preview_head.cget('text') == '!!! MAJOR RESTART !!!', \
+              moderation.announcer_preview_head.cget('text')
+          assert moderation.announcer_preview_text.cget('text') == 'Server restarting now'
+          assert moderation.announcer_preview_head.cget('fg') == '#FF5555', \
+              moderation.announcer_preview_head.cget('fg')
+          assert moderation.announcer_preview_text.cget('fg') == '#FFFF55', \
+              moderation.announcer_preview_text.cget('fg')
+          seen_announcement = []
+          server_page = app.pages['server']
+          real_say = server_page.server.say
+          server_page.server.say = lambda command: seen_announcement.append(command)
+          announce_proc = type('RunningProcess', (), {'poll': lambda self: None})()
+          server_page.server._proc = announce_proc
+          try:
+              moderation.broadcast()
+          finally:
+              server_page.server.say = real_say
+              server_page.server._proc = None
+          assert seen_announcement and seen_announcement[0].startswith('tellraw @a '), \
+              seen_announcement
+          assert 'Server restarting now' in seen_announcement[0], seen_announcement[0]
+          assert 'yellow' in seen_announcement[0], seen_announcement[0]
+          assert backend.read_announcer() == {'level': 'major', 'heading_color': 'red',
+                                               'text_color': 'yellow'}, backend.read_announcer()
+          assert 'major restart announcement' in moderation.status_var.get().lower(), \
+              moderation.status_var.get()
           assert app.pages['server'].folder_entry.cget('textvariable') == str(app.server_folder), \
               'the Minecraft page shows the same folder as every other page'
           app._save_folders()
@@ -1239,8 +1317,12 @@ jobs:
           assert backend.server_java_flags() == ['-Xmx2G', '-Xms1G'], backend.server_java_flags()
 
           # Every choice offers a sensible pair, with half of it reserved up front.
-          expected = {1: ['-Xmx1G', '-Xms512M'], 2: ['-Xmx2G', '-Xms1G'],
-                      4: ['-Xmx4G', '-Xms2G'], 6: ['-Xmx6G', '-Xms3G']}
+          expected = {0.5: ['-Xmx512M', '-Xms256M'], 1: ['-Xmx1G', '-Xms512M'],
+                      1.5: ['-Xmx1536M', '-Xms768M'], 2: ['-Xmx2G', '-Xms1G'],
+                      3: ['-Xmx3G', '-Xms1536M'], 4: ['-Xmx4G', '-Xms2G'],
+                      6: ['-Xmx6G', '-Xms3G'], 8: ['-Xmx8G', '-Xms4G'],
+                      12: ['-Xmx12G', '-Xms6G'], 16: ['-Xmx16G', '-Xms8G']}
+          assert list(backend.SERVER_MEMORY_CHOICES) == list(expected), backend.SERVER_MEMORY_CHOICES
           for size, flags in expected.items():
               backend.save_server_memory(size)
               assert backend.server_memory() == size
@@ -1248,15 +1330,22 @@ jobs:
               assert backend.server_java_flags(size) == flags, size
 
           data = json.load(open(backend.server_memory_config_path()))
-          assert data == {'memory_gb': 6}, data
+          assert data == {'memory_gb': 16}, data
+          assert backend.memory_choice_label(0.5) == '512 MB', backend.memory_choice_label(0.5)
+          assert backend.memory_choice_label(1.5) == '1.5 GB', backend.memory_choice_label(1.5)
+          assert backend.memory_choice_label(4) == '4 GB', backend.memory_choice_label(4)
+          assert backend.check_server_memory('512 MB') == 0.5
+          assert backend.check_server_memory('1.5 GB') == 1.5
+          assert backend.check_server_memory('4 GB') == 4
 
           # Only the offered sizes are accepted, and a broken file falls back to 2 GB.
-          for bad in (0, 3, 8, 'lots', None):
+          for bad in (0, 0.25, 5, 10, 32, 'lots', None, True):
               try:
                   backend.save_server_memory(bad)
                   raise AssertionError('expected ValueError for %r' % (bad,))
               except ValueError as exc:
                   assert str(exc), exc
+                  assert 'GB' in str(exc), exc
           with open(backend.server_memory_config_path(), 'w') as fh:
               fh.write('{"memory_gb": 99}')
           assert backend.server_memory() == 2
@@ -1660,6 +1749,43 @@ jobs:
           assert log[0]['operator'] in line and log[0]['time'] in line, line
           backend.log_action('plugin', 'Installed plugin LuckPerms')
           assert backend.read_action_log()[0]['action'] == 'plugin'
+
+          # The announcer sends a coloured MAJOR, regular or minor message to the server.
+          assert backend.ANNOUNCE_LEVELS == ('major', 'regular', 'minor')
+          assert backend.check_announce_level('MAJOR restart') == 'major'
+          assert backend.check_announce_level('nonsense') == 'regular'
+          assert backend.check_announce_color('Gold') == 'gold'
+          assert backend.check_announce_color('dark_red') == 'dark_red'
+          assert backend.check_announce_color('nope', 'white') == 'white'
+          default_settings = backend.read_announcer()
+          assert default_settings == {'level': 'regular', 'heading_color': 'gold',
+                                      'text_color': 'white'}, default_settings
+          cmd = backend.announce_command('major', 'Hello all', 'red', 'yellow')
+          assert cmd.startswith('tellraw @a '), cmd
+          payload = json.loads(cmd[len('tellraw @a '):])
+          assert payload[0]['text'].startswith('==='), payload
+          assert any(part.get('text') == '!!! MAJOR RESTART !!!' and part.get('color') == 'red'
+                     and part.get('bold') for part in payload), payload
+          assert any(part.get('text') == 'Hello all' and part.get('color') == 'yellow'
+                     for part in payload), payload
+          cmd = backend.announce_command('regular', '', 'gold', 'white')
+          payload = json.loads(cmd[len('tellraw @a '):])
+          assert payload[0]['text'] == '-- SERVER RESTART --', payload
+          assert payload[-1]['text'] == backend.ANNOUNCE_LEVEL_TEXTS['regular'], payload
+          cmd = backend.announce_command('minor', 'Back soon')
+          payload = json.loads(cmd[len('tellraw @a '):])
+          assert payload[0]['text'] == '~ MINOR RESTART ~ ' and \
+              payload[-1]['text'] == 'Back soon', payload
+          backend.send_announcement(folder, 'major', 'Restarting now', 'red', 'yellow')
+          assert commands[-1].startswith('tellraw @a '), commands
+          sent = json.loads(commands[-1][len('tellraw @a '):])
+          assert any(part.get('text') == 'Restarting now' for part in sent), sent
+          assert backend.read_announcer() == {'level': 'major', 'heading_color': 'red',
+                                               'text_color': 'yellow'}, backend.read_announcer()
+          assert backend.read_action_log()[0]['action'] == 'announce'
+          assert 'MAJOR restart' in backend.read_action_log()[0]['detail']
+          assert '5 minutes' in backend.restart_notice_text('major')
+          assert backend.restart_notice_text('regular') == backend.RESTART_NOTICE_TEXT
 
           quiet = tempfile.mkdtemp()
           try:
@@ -3065,18 +3191,95 @@ jobs:
           assert set(ran) == {'scan', 'backup'}, ran
           assert backend.read_schedule()['next'] != '2020-01-01T00:00:00'
 
+          # More options: weekdays, day of month, every few hours and several times a day.
+          for bad in ('', 'noon', '03:00, 25:00', '03:60'):
+              try:
+                  backend.parse_schedule_times(bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+          assert backend.parse_schedule_times('03:00, 15:00') == ['03:00', '15:00']
+          assert backend.parse_schedule_times('3:05 15:00, 03:00') == ['03:00', '03:05', '15:00']
+          assert backend.parse_schedule_monthday('5') == 5
+          for bad in ('0', '29', 'x'):
+              try:
+                  backend.parse_schedule_monthday(bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+          assert backend.parse_schedule_interval('4 hours') == 4
+          for bad in ('5', '0', 'x'):
+              try:
+                  backend.parse_schedule_interval(bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+
+          state = backend.default_schedule()
+          state.update(enabled=True, frequency='weekdays', time='03:00')
+          assert backend.schedule_next_run(state, now) == \
+              datetime.datetime(2026, 5, 21, 3, 0), backend.schedule_next_run(state, now)
+          state.update(time='12:00')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 20, 12, 0)
+          state.update(frequency='monthly', monthday=25, time='03:00')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 25, 3, 0)
+          state.update(monthday=1)
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 6, 1, 3, 0)
+          december = datetime.datetime(2026, 12, 20, 10, 0, 0)
+          state.update(monthday=5)
+          assert backend.schedule_next_run(state, december) == \
+              datetime.datetime(2027, 1, 5, 3, 0), backend.schedule_next_run(state, december)
+          state.update(frequency='interval', every_hours=4, time='04:00')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 20, 12, 0)
+          state.update(every_hours=12, time='05:30')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 20, 17, 30)
+          state.update(frequency='daily', times=['03:00', '15:00'], time='03:00')
+          assert backend.schedule_next_run(state, now) == datetime.datetime(2026, 5, 20, 15, 0)
+          afternoon = datetime.datetime(2026, 5, 20, 16, 0, 0)
+          assert backend.schedule_next_run(state, afternoon) == \
+              datetime.datetime(2026, 5, 21, 3, 0), backend.schedule_next_run(state, afternoon)
+
+          # Saving keeps the list of times, and the next run is the earliest of them.
+          state.update(enabled=True, frequency='daily')
+          backend.save_schedule(state, now)
+          saved = backend.read_schedule()
+          assert saved['times'] == ['03:00', '15:00'], saved['times']
+          assert saved['next'] == '2026-05-20T15:00:00', saved['next']
+
+          # The timer lists every time and the new kinds of day.
+          state.update(times=['03:00', '15:30'], time='03:00', frequency='daily')
+          _service, timer = backend.timer_units(state)
+          assert 'OnCalendar=*-*-* 03:00:00' in timer and \
+              'OnCalendar=*-*-* 15:30:00' in timer, timer
+          state.update(frequency='weekdays', times=[], time='07:15')
+          _service, timer = backend.timer_units(state)
+          assert 'OnCalendar=Mon..Fri *-*-* 07:15:00' in timer, timer
+          state.update(frequency='monthly', monthday=5, times=[], time='02:00')
+          _service, timer = backend.timer_units(state)
+          assert 'OnCalendar=*-*-05 02:00:00' in timer, timer
+          state.update(frequency='interval', every_hours=4, times=['04:00'], time='04:00')
+          _service, timer = backend.timer_units(state)
+          for hour in ('00', '04', '08', '12', '16', '20'):
+              assert 'OnCalendar=*-*-* %s:00:00' % hour in timer, (hour, timer)
+
           # A damaged settings file falls back to off instead of crashing.
           open(backend.schedule_file(), 'w').write('not json at all')
           assert backend.read_schedule()['enabled'] is False
           open(backend.schedule_file(), 'w').write(json.dumps({'enabled': 'yes',
                                                                'frequency': 'hourly',
                                                                'time': '99:99',
-                                                               'weekday': 42}))
+                                                               'weekday': 42,
+                                                               'monthday': 99,
+                                                               'every_hours': 5,
+                                                               'times': ['03:00', 'bad']}))
           fallback = backend.read_schedule()
           assert fallback['enabled'] is True, fallback
           assert fallback['frequency'] == 'weekly', fallback
           assert fallback['time'] == '03:00', fallback
           assert fallback['weekday'] == 0, fallback
+          assert fallback['monthday'] == 1, fallback
+          assert fallback['every_hours'] == 4, fallback
+          assert fallback['times'] == ['03:00'], fallback
           print('schedule ok')
           "
 

@@ -2788,7 +2788,16 @@ class SecurityPage(BasePage):
 class SchedulePage(BasePage):
     """What runs on its own, how often, at what time, and how each job went last time."""
 
-    FREQUENCIES = ("Every day", "Every week")
+    FREQUENCY_CHOICES = (
+        ("Every day", "daily"),
+        ("Every week", "weekly"),
+        ("Weekdays (Mon to Fri)", "weekdays"),
+        ("Every month", "monthly"),
+        ("Every few hours", "interval"),
+    )
+    FREQUENCIES = tuple(label for label, _key in FREQUENCY_CHOICES)
+    INTERVAL_CHOICES = ("1 hour", "2 hours", "3 hours", "4 hours", "6 hours", "8 hours",
+                        "12 hours")
 
     def __init__(self, master, app):
         super().__init__(master, app, "Schedule",
@@ -2798,6 +2807,7 @@ class SchedulePage(BasePage):
         self._state = be.read_schedule()
         self.rowconfigure(5, weight=0)
         self.rowconfigure(2, weight=1)
+        self.body.grid_configure(sticky="nsew")
         self.body.rowconfigure(0, weight=1)
         self.scroll = ScrollArea(self.body)
         self.scroll.grid(row=0, column=0, sticky="nsew")
@@ -2806,7 +2816,7 @@ class SchedulePage(BasePage):
 
         when = ttk.Frame(page, style="Card.TFrame", padding=(18, 16))
         when.grid(row=0, column=0, sticky="ew")
-        when.columnconfigure(2, weight=1)
+        when.columnconfigure(4, weight=1)
         ttk.Label(when, text="When it runs", style="CardTitle.TLabel").grid(
             row=0, column=0, columnspan=6, sticky="w")
 
@@ -2818,10 +2828,10 @@ class SchedulePage(BasePage):
 
         ttk.Label(when, text="How often:", style="Card.TLabel").grid(row=2, column=0, sticky="w")
         self.frequency_var = tk.StringVar(
-            value="Every day" if self._state["frequency"] == "daily" else "Every week")
-        self.frequency_box = ttk.Combobox(when, textvariable=self.frequency_var, width=13,
+            value=self._label_for_key(self._state["frequency"]))
+        self.frequency_box = ttk.Combobox(when, textvariable=self.frequency_var, width=20,
                                           state="readonly", values=self.FREQUENCIES)
-        self.frequency_box.grid(row=2, column=1, sticky="w", padx=(10, 18))
+        self.frequency_box.grid(row=2, column=1, sticky="w", padx=(10, 16))
         self.frequency_box.bind("<<ComboboxSelected>>", lambda _event: self._frequency_changed())
 
         self.weekday_var = tk.StringVar(value=be.WEEKDAYS[self._state["weekday"]])
@@ -2829,11 +2839,31 @@ class SchedulePage(BasePage):
                                         state="readonly", values=be.WEEKDAYS)
         self.weekday_box.grid(row=2, column=2, sticky="w")
 
+        self.monthday_frame = ttk.Frame(when, style="CardInner.TFrame")
+        ttk.Label(self.monthday_frame, text="Day", style="Card.TLabel").pack(side="left")
+        self.monthday_var = tk.StringVar(value=str(self._state["monthday"]))
+        self.monthday_box = ttk.Combobox(
+            self.monthday_frame, textvariable=self.monthday_var, width=4, state="readonly",
+            values=[str(day) for day in range(1, 29)])
+        self.monthday_box.pack(side="left", padx=(6, 4))
+        ttk.Label(self.monthday_frame, text="of the month", style="CardMuted.TLabel").pack(
+            side="left")
+
+        self.interval_frame = ttk.Frame(when, style="CardInner.TFrame")
+        ttk.Label(self.interval_frame, text="Every", style="Card.TLabel").pack(side="left")
+        self.every_hours_var = tk.StringVar(value=self._interval_label(self._state["every_hours"]))
+        self.every_hours_box = ttk.Combobox(
+            self.interval_frame, textvariable=self.every_hours_var, width=9, state="readonly",
+            values=self.INTERVAL_CHOICES)
+        self.every_hours_box.pack(side="left", padx=(6, 0))
+
         ttk.Label(when, text="At:", style="Card.TLabel").grid(row=2, column=3,
                                                               padx=(18, 10), sticky="w")
         self.time_var = tk.StringVar(value=self._state["time"])
-        ttk.Entry(when, textvariable=self.time_var, width=8).grid(row=2, column=4, sticky="w")
-        ttk.Label(when, text="(24-hour clock, for example 03:30)", style="CardMuted.TLabel").grid(
+        ttk.Entry(when, textvariable=self.time_var, width=18).grid(row=2, column=4, sticky="w")
+        self.time_hint_var = tk.StringVar(value="")
+        ttk.Label(when, textvariable=self.time_hint_var, style="CardMuted.TLabel",
+                  wraplength=700, justify="left").grid(
             row=3, column=0, columnspan=6, sticky="w", pady=(8, 0))
 
         self.save_btn = ttk.Button(when, text="Save these settings", style="Primary.TButton",
@@ -2907,10 +2937,13 @@ class SchedulePage(BasePage):
     def _refresh(self):
         self._state = be.read_schedule()
         self.enabled_var.set(self._state["enabled"])
-        self.frequency_var.set("Every day" if self._state["frequency"] == "daily"
-                               else "Every week")
+        self.frequency_var.set(self._label_for_key(self._state["frequency"]))
         self.weekday_var.set(be.WEEKDAYS[self._state["weekday"]])
-        self.time_var.set(self._state["time"])
+        self.monthday_var.set(str(self._state["monthday"]))
+        self.every_hours_var.set(self._interval_label(self._state["every_hours"]))
+        pairs = be.schedule_times(self._state)
+        self.time_var.set(", ".join(f"{hour:02d}:{minute:02d}" for hour, minute in pairs)
+                          or self._state["time"])
         for job, var in self.job_vars.items():
             var.set(self._state["jobs"][job])
         self._frequency_changed()
@@ -2923,9 +2956,58 @@ class SchedulePage(BasePage):
         kind = "ok" if self._state["enabled"] else "info"
         self.set_status(be.describe_next_run(self._state), kind)
 
+    def _label_for_key(self, key):
+        for label, name in self.FREQUENCY_CHOICES:
+            if name == key:
+                return label
+        return self.FREQUENCY_CHOICES[1][0]
+
+    def _key_for_label(self):
+        chosen = self.frequency_var.get()
+        for label, name in self.FREQUENCY_CHOICES:
+            if label == chosen:
+                return name
+        return "weekly"
+
+    def _interval_label(self, hours):
+        try:
+            hours = int(hours)
+        except (TypeError, ValueError):
+            hours = 4
+        return "1 hour" if hours == 1 else f"{hours} hours"
+
     def _frequency_changed(self):
-        every_day = self.frequency_var.get() == "Every day"
-        self.weekday_box.state(["disabled"] if every_day else ["!disabled"])
+        key = self._key_for_label()
+        if key == "weekly":
+            self.weekday_box.grid(row=2, column=2, sticky="w")
+            self.weekday_box.state(["!disabled"])
+        else:
+            self.weekday_box.grid_remove()
+        if key == "monthly":
+            self.monthday_frame.grid(row=2, column=2, sticky="w")
+        else:
+            self.monthday_frame.grid_remove()
+        if key == "interval":
+            self.interval_frame.grid(row=2, column=2, sticky="w")
+            self.time_hint_var.set(
+                "Runs every 1, 2, 3, 4, 6, 8 or 12 hours from the hour you type, e.g. 04:00 "
+                "means 04:00, 08:00, 12:00 and so on. The time is on the 24-hour clock.")
+        elif key == "monthly":
+            self.interval_frame.grid_remove()
+            self.time_hint_var.set(
+                "Runs on this day of the month at the time you type (24-hour clock). Type "
+                "one time such as 03:30, or several separated by commas: 03:00, 15:00.")
+        elif key == "weekdays":
+            self.interval_frame.grid_remove()
+            self.time_hint_var.set(
+                "Runs Monday to Friday at the time you type (24-hour clock). Type one time "
+                "such as 03:30, or several separated by commas: 03:00, 15:00.")
+        else:
+            self.interval_frame.grid_remove()
+            day_word = "every day" if key == "daily" else "each chosen weekday"
+            self.time_hint_var.set(
+                f"Runs {day_word} at the time you type (24-hour clock). Type one time such "
+                "as 03:30, or several separated by commas: 03:00, 15:00.")
 
     def _update_job_rows(self):
         for job, label in self.job_labels.items():
@@ -3005,18 +3087,35 @@ class SchedulePage(BasePage):
         """The settings on the page as a schedule, or None when a field is wrong."""
         time_text = self.time_var.get().strip()
         try:
-            be.parse_schedule_time(time_text)
+            times = be.parse_schedule_times(time_text)
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return None
+        if self._key_for_label() == "interval" and len(times) > 1:
+            self.set_status("For “Every few hours” type one starting time, for example 04:00.",
+                            "warn")
+            return None
+        try:
+            monthday = be.parse_schedule_monthday(self.monthday_var.get())
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return None
+        try:
+            every_hours = be.parse_schedule_interval(self.every_hours_var.get())
         except ValueError as exc:
             self.set_status(str(exc), "warn")
             return None
         state = be.read_schedule()
         state["enabled"] = self.enabled_var.get()
-        state["frequency"] = "daily" if self.frequency_var.get() == "Every day" else "weekly"
+        state["frequency"] = self._key_for_label()
         try:
             state["weekday"] = be.WEEKDAYS.index(self.weekday_var.get())
         except ValueError:
             state["weekday"] = 0
-        state["time"] = time_text
+        state["monthday"] = monthday
+        state["every_hours"] = every_hours
+        state["time"] = times[0]
+        state["times"] = times
         state["jobs"] = {job: var.get() for job, var in self.job_vars.items()}
         state["notify"] = self.notify_var.get()
         site, server = self._folders()
@@ -3139,15 +3238,21 @@ class SchedulePage(BasePage):
         moment = be.schedule_next_text(state)
         if not moment:
             return
-        message = be.RESTART_NOTICE_TEXT
+        settings = be.read_announcer()
+        level = settings["level"]
+        message = be.restart_notice_text(level)
         page = self.app.pages.get("server")
         try:
             if page is not None and page.server.running:
-                page.server.say(f"say {message}")
+                command = be.announce_command(level, message, settings["heading_color"],
+                                               settings["text_color"])
+                page.server.say(command)
+                be.log_action("announce", be.announcement_summary(level, message))
                 how = "the server console"
             elif be.server_service_state() == "running":
                 folder = state.get("server_folder") or be.default_minecraft_folder()
-                be.broadcast(folder, message, emit=self.log.append)
+                be.send_announcement(folder, level, message, settings["heading_color"],
+                                     settings["text_color"], emit=self.log.append)
                 how = "RCON"
             else:
                 return  # nobody is playing, so there is nobody to tell
@@ -5283,10 +5388,11 @@ class MinecraftServerPage(BasePage):
         memory_row.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(memory_row, text="Memory the server may use:", style="Card.TLabel").grid(
             row=0, column=0, sticky="w")
-        self.memory_var = tk.StringVar(value=f"{be.server_memory()} GB")
+        self.memory_var = tk.StringVar(
+            value=be.memory_choice_label(be.server_memory()))
         self.memory_box = ttk.Combobox(
-            memory_row, textvariable=self.memory_var, width=8, state="readonly",
-            values=[f"{size} GB" for size in be.SERVER_MEMORY_CHOICES])
+            memory_row, textvariable=self.memory_var, width=10, state="readonly",
+            values=[be.memory_choice_label(size) for size in be.SERVER_MEMORY_CHOICES])
         self.memory_box.grid(row=0, column=1, padx=(10, 14))
         self.memory_box.bind("<<ComboboxSelected>>", lambda _event: self.save_memory())
         self.memory_note = tk.StringVar(value="")
@@ -5526,16 +5632,23 @@ class MinecraftServerPage(BasePage):
     def _refresh_memory(self):
         """Show the chosen amount, how much this computer has, and warn when it is a lot."""
         gigabytes = be.server_memory()
-        self.memory_var.set(f"{gigabytes} GB")
+        label = be.memory_choice_label(gigabytes)
+        self.memory_var.set(label)
         total = be.total_memory_mb()
         if total:
             self.memory_note.set(f"This computer has {be.format_size(total * 1024 * 1024)} "
                                  "of memory.")
         else:
             self.memory_note.set("How much memory this computer has could not be read.")
-        if total and gigabytes * 1024 * 2 > total:
+        used_mb = float(gigabytes) * 1024
+        if total and used_mb > total:
             self.memory_warning_var.set(
-                f"{gigabytes} GB is more than half of this computer's memory. The computer and "
+                f"{label} is more than this computer has. The server may fail to start or "
+                "the computer may slow down or close programs; choose a smaller amount.")
+            self.memory_warning.grid()
+        elif total and used_mb * 2 > total:
+            self.memory_warning_var.set(
+                f"{label} is more than half of this computer's memory. The computer and "
                 "the server may slow down while it runs; choose a smaller amount if that "
                 "happens.")
             self.memory_warning.grid()
@@ -5545,17 +5658,18 @@ class MinecraftServerPage(BasePage):
 
     def save_memory(self):
         try:
-            gigabytes = be.save_server_memory(str(self.memory_var.get()).split()[0])
+            gigabytes = be.save_server_memory(self.memory_var.get())
         except ValueError as exc:
             self.set_status(str(exc), "bad")
             self._refresh_memory()
             return
         self._refresh_memory()
+        label = be.memory_choice_label(gigabytes)
         if self._server_running():
-            self.set_status(f"Saved. The server may use {gigabytes} GB of memory from the next "
+            self.set_status(f"Saved. The server may use {label} of memory from the next "
                             "start, so restart it to apply this.", "info")
         else:
-            self.set_status(f"Saved. The server may use {gigabytes} GB of memory when it starts.",
+            self.set_status(f"Saved. The server may use {label} of memory when it starts.",
                             "ok")
 
     def _version(self):
@@ -6375,8 +6489,16 @@ class ModerationPage(BasePage):
         self._rows = []
         self._busy = False
         self._staffpanel = None
+        self.rowconfigure(5, weight=0)
+        self.rowconfigure(2, weight=1)
+        self.body.grid_configure(sticky="nsew")
+        self.body.rowconfigure(0, weight=1)
+        self.scroll = ScrollArea(self.body)
+        self.scroll.grid(row=0, column=0, sticky="nsew")
+        page = self.scroll.inner
+        page.columnconfigure(0, weight=1)
 
-        row0 = ttk.Frame(self.body)
+        row0 = ttk.Frame(page)
         row0.grid(row=0, column=0, sticky="ew")
         ttk.Label(row0, text="Server folder:").grid(row=0, column=0)
         self.folder_var = self.app.server_folder
@@ -6386,7 +6508,7 @@ class ModerationPage(BasePage):
         self.browse_btn.grid(row=0, column=2)
         row0.columnconfigure(1, weight=1)
 
-        panel_card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 12))
+        panel_card = ttk.Frame(page, style="Card.TFrame", padding=(14, 12))
         panel_card.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         panel_card.columnconfigure(0, weight=1)
         ttk.Label(panel_card, text="StaffPanel — moderation in your browser",
@@ -6416,9 +6538,9 @@ class ModerationPage(BasePage):
                                           command=self.copy_staffpanel_address)
         self.panel_copy_btn.grid(row=0, column=3, padx=(8, 0))
 
-        ttk.Label(self.body, text="Bans and mutes", font=FONT_BOLD).grid(
+        ttk.Label(page, text="Bans and mutes", font=FONT_BOLD).grid(
             row=2, column=0, sticky="w", pady=(12, 4))
-        list_frame = ttk.Frame(self.body)
+        list_frame = ttk.Frame(page)
         list_frame.grid(row=3, column=0, sticky="ew")
         self.listbox = tk.Listbox(list_frame, height=4, font=FONT_SMALL, activestyle="none",
                                    exportselection=False)
@@ -6429,7 +6551,7 @@ class ModerationPage(BasePage):
         list_frame.columnconfigure(0, weight=1)
         self.listbox.bind("<<ListboxSelect>>", lambda _event: self._update_buttons())
 
-        row3 = ttk.Frame(self.body)
+        row3 = ttk.Frame(page)
         row3.grid(row=4, column=0, sticky="w", pady=(6, 0))
         self.refresh_btn = ttk.Button(row3, text="Refresh", command=self.refresh)
         self.refresh_btn.grid(row=0, column=0)
@@ -6437,7 +6559,7 @@ class ModerationPage(BasePage):
                                     command=self.lift_selected, state="disabled")
         self.lift_btn.grid(row=0, column=1, padx=(8, 0))
 
-        card = ttk.Frame(self.body, style="Card.TFrame", padding=(14, 12))
+        card = ttk.Frame(page, style="Card.TFrame", padding=(14, 12))
         card.grid(row=5, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(card, text="Player:", style="Card.TLabel").grid(row=0, column=0, sticky="w")
         self.player_var = tk.StringVar(value="")
@@ -6470,21 +6592,77 @@ class ModerationPage(BasePage):
         self.unmute_btn = ttk.Button(buttons, text="Unmute", command=self.unmute)
         self.unmute_btn.grid(row=0, column=3, padx=(8, 0))
 
-        row5 = ttk.Frame(self.body)
-        row5.grid(row=6, column=0, sticky="ew", pady=(12, 0))
-        ttk.Label(row5, text="Message to everyone:").grid(row=0, column=0)
-        self.message_var = tk.StringVar(value="")
-        self.message_entry = ttk.Entry(row5, textvariable=self.message_var)
-        self.message_entry.grid(row=0, column=1, sticky="ew", padx=(10, 10))
-        self.message_entry.bind("<Return>", lambda _event: self.broadcast())
-        self.announce_btn = ttk.Button(row5, text="Announce", style="Big.TButton",
-                                        command=self.broadcast)
-        self.announce_btn.grid(row=0, column=2)
-        row5.columnconfigure(1, weight=1)
+        saved_announcer = be.read_announcer()
+        self.announcer_card = ttk.Frame(page, style="Card.TFrame", padding=(14, 12))
+        self.announcer_card.grid(row=6, column=0, sticky="ew", pady=(12, 0))
+        self.announcer_card.columnconfigure(1, weight=1)
+        ttk.Label(self.announcer_card, text="Announcer — tell everyone playing",
+                  style="CardTitle.TLabel").grid(row=0, column=0, columnspan=7, sticky="w")
 
-        ttk.Label(self.body, text="Action log", font=FONT_BOLD).grid(
+        ttk.Label(self.announcer_card, text="Restart type:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(10, 0))
+        self.level_var = tk.StringVar(
+            value=be.ANNOUNCE_LEVEL_LABELS[saved_announcer["level"]])
+        self.level_box = ttk.Combobox(
+            self.announcer_card, textvariable=self.level_var, width=15, state="readonly",
+            values=[be.ANNOUNCE_LEVEL_LABELS[key] for key in be.ANNOUNCE_LEVELS])
+        self.level_box.grid(row=1, column=1, sticky="w", padx=(8, 16), pady=(10, 0))
+        self.level_box.bind("<<ComboboxSelected>>",
+                            lambda _event: self._update_announcer_preview())
+
+        ttk.Label(self.announcer_card, text="Heading colour:", style="Card.TLabel").grid(
+            row=1, column=2, sticky="w", pady=(10, 0))
+        self.heading_color_var = tk.StringVar(
+            value=be.announce_color_label(saved_announcer["heading_color"]))
+        self.heading_color_box = ttk.Combobox(
+            self.announcer_card, textvariable=self.heading_color_var, width=12,
+            state="readonly", values=[label for label, _code in be.ANNOUNCE_COLORS])
+        self.heading_color_box.grid(row=1, column=3, sticky="w", padx=(8, 16), pady=(10, 0))
+        self.heading_color_box.bind("<<ComboboxSelected>>",
+                                    lambda _event: self._update_announcer_preview())
+
+        ttk.Label(self.announcer_card, text="Text colour:", style="Card.TLabel").grid(
+            row=1, column=4, sticky="w", pady=(10, 0))
+        self.text_color_var = tk.StringVar(
+            value=be.announce_color_label(saved_announcer["text_color"]))
+        self.text_color_box = ttk.Combobox(
+            self.announcer_card, textvariable=self.text_color_var, width=12,
+            state="readonly", values=[label for label, _code in be.ANNOUNCE_COLORS])
+        self.text_color_box.grid(row=1, column=5, sticky="w", padx=(8, 0), pady=(10, 0))
+        self.text_color_box.bind("<<ComboboxSelected>>",
+                                 lambda _event: self._update_announcer_preview())
+
+        ttk.Label(self.announcer_card, text="Message:", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", pady=(10, 0))
+        self.message_var = tk.StringVar(value="")
+        self.message_entry = ttk.Entry(self.announcer_card, textvariable=self.message_var)
+        self.message_entry.grid(row=2, column=1, columnspan=5, sticky="ew", padx=(8, 10),
+                                pady=(10, 0))
+        self.message_entry.bind("<Return>", lambda _event: self.broadcast())
+        self.message_var.trace_add("write", lambda *_args: self._update_announcer_preview())
+        self.announce_btn = ttk.Button(self.announcer_card, text="Send announcement",
+                                        style="Big.TButton", command=self.broadcast)
+        self.announce_btn.grid(row=2, column=6, sticky="e", pady=(10, 0))
+
+        preview_row = ttk.Frame(self.announcer_card, style="CardInner.TFrame")
+        preview_row.grid(row=3, column=0, columnspan=7, sticky="w", pady=(10, 0))
+        ttk.Label(preview_row, text="Preview:", style="CardMuted.TLabel").pack(side="left")
+        self.announcer_preview_head = tk.Label(
+            preview_row, text="", font=FONT_BOLD, bg=CARD_BG, fg=TEXT, anchor="w")
+        self.announcer_preview_head.pack(side="left", padx=(8, 8))
+        self.announcer_preview_text = tk.Label(
+            preview_row, text="", font=FONT_SMALL, bg=CARD_BG, fg=TEXT, anchor="w")
+        self.announcer_preview_text.pack(side="left")
+        ttk.Label(self.announcer_card,
+                  text="Shown in chat to everyone playing. Leave the message empty to use "
+                       "the words built into the chosen restart type.",
+                  style="CardMuted.TLabel", wraplength=760, justify="left").grid(
+            row=4, column=0, columnspan=7, sticky="w", pady=(6, 0))
+        self._update_announcer_preview()
+
+        ttk.Label(page, text="Action log", font=FONT_BOLD).grid(
             row=7, column=0, sticky="w", pady=(12, 4))
-        log_frame = ttk.Frame(self.body)
+        log_frame = ttk.Frame(page)
         log_frame.grid(row=8, column=0, sticky="ew")
         self.action_log = tk.Listbox(log_frame, height=5, font=FONT_SMALL, activestyle="none",
                                       exportselection=False)
@@ -6494,6 +6672,7 @@ class ModerationPage(BasePage):
         log_scroll.grid(row=0, column=1, sticky="ns")
         log_frame.columnconfigure(0, weight=1)
 
+        self.scroll.bind_wheel()
         self.set_status("Open this page to see who is banned or muted.", "info")
         self.refresh()
         self.after(10000, self._poll)
@@ -6816,15 +6995,62 @@ class ModerationPage(BasePage):
                       f"Unmuting {name}…",
                       lambda _reply: f"{name} is no longer muted.")
 
+    def _announcer_level(self):
+        chosen = self.level_var.get().strip().lower()
+        for key, label in be.ANNOUNCE_LEVEL_LABELS.items():
+            if chosen in (key, label.lower()):
+                return key
+        return be.ANNOUNCE_DEFAULT_LEVEL
+
+    def _update_announcer_preview(self):
+        """Paint the chat preview in the colours that will appear in the game."""
+        if not hasattr(self, "announcer_preview_head"):
+            return
+        level = self._announcer_level()
+        heading = be.check_announce_color(self.heading_color_var.get(),
+                                          be.ANNOUNCE_DEFAULT_HEADING_COLOR)
+        color = be.check_announce_color(self.text_color_var.get(),
+                                        be.ANNOUNCE_DEFAULT_TEXT_COLOR)
+        self.announcer_preview_head.configure(
+            text=be.announcement_heading(level),
+            fg=be.ANNOUNCE_PREVIEW_COLORS.get(heading, "#FFAA00"))
+        self.announcer_preview_text.configure(
+            text=be.announcement_text(level, self.message_var.get().strip()),
+            fg=be.ANNOUNCE_PREVIEW_COLORS.get(color, "#FFFFFF"))
+
     def broadcast(self):
+        level = self._announcer_level()
+        heading = be.check_announce_color(self.heading_color_var.get(),
+                                          be.ANNOUNCE_DEFAULT_HEADING_COLOR)
+        color = be.check_announce_color(self.text_color_var.get(),
+                                        be.ANNOUNCE_DEFAULT_TEXT_COLOR)
         message = self.message_var.get().strip()
-        if not message:
-            self.set_status("Type the message to announce first.", "warn")
+        try:
+            be.save_announcer(level, heading, color)
+            command = be.announce_command(level, message, heading, color)
+        except ValueError as exc:
+            self.set_status(str(exc), "warn")
+            return
+        page = getattr(self.app, "pages", {}).get("server")
+        if page is not None and page.server.running:
+            try:
+                page.server.say(command)
+            except Exception as exc:
+                self.set_status(f"The announcement could not be sent: {exc}", "bad")
+                return
+            be.log_action("announce", be.announcement_summary(level, message))
+            self._show_lists()
+            self.set_status(
+                f"The {be.ANNOUNCE_LEVEL_LABELS[level].lower()} announcement was shown to "
+                "everyone playing.", "ok")
             return
         folder = self._server_folder()
-        self._run(lambda emit: be.broadcast(folder, message, emit=emit),
-                  "Announcing the message…",
-                  lambda _reply: "Your message was shown to everyone playing.")
+        label = be.ANNOUNCE_LEVEL_LABELS[level].lower()
+        self._run(
+            lambda emit: be.send_announcement(folder, level, message, heading, color,
+                                              emit=emit),
+            "Announcing the message…",
+            lambda _reply: f"The {label} announcement was shown to everyone playing.")
 
 
 class QuarantinePage(BasePage):

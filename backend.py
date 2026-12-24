@@ -1589,24 +1589,50 @@ def server_installed(server_folder):
 # ----------------------------------------------------- memory for the server
 
 MEMORY_FILE = "minecraft.json"
-SERVER_MEMORY_CHOICES = (1, 2, 4, 6)
+SERVER_MEMORY_CHOICES = (0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16)
 DEFAULT_SERVER_MEMORY = 2
+MEMORY_CHOICE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(gb?|mb|m)?$")
 
 
 def server_memory_config_path():
     return os.path.join(CONFIG_DIR, MEMORY_FILE)
 
 
+def memory_choice_label(gigabytes):
+    """A memory size in plain words: 0.5 -> "512 MB", 1.5 -> "1.5 GB", 4 -> "4 GB"."""
+    value = float(gigabytes)
+    if value < 1:
+        return f"{int(round(value * 1024))} MB"
+    text = f"{value:.1f}".rstrip("0").rstrip(".")
+    return f"{text} GB"
+
+
+def parse_memory_choice(value):
+    """A size from the list or a label like "1.5 GB" or "512 MB", as GB."""
+    if isinstance(value, bool):
+        raise ValueError
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value or "").strip().lower().replace(" ", "")
+    match = MEMORY_CHOICE_RE.match(text)
+    if not match:
+        raise ValueError
+    amount = float(match.group(1))
+    unit = match.group(2) or "gb"
+    return amount / 1024 if unit.startswith("m") else amount
+
+
 def check_server_memory(gigabytes):
     """The amount of memory the server may use, as one of the choices it offers."""
-    offered = ", ".join(f"{size} GB" for size in SERVER_MEMORY_CHOICES)
+    offered = ", ".join(memory_choice_label(size) for size in SERVER_MEMORY_CHOICES)
     try:
-        value = int(gigabytes)
+        value = parse_memory_choice(gigabytes)
     except (TypeError, ValueError):
         raise ValueError(f"Choose one of these amounts: {offered}.")
-    if value not in SERVER_MEMORY_CHOICES:
-        raise ValueError(f"Choose one of these amounts: {offered}.")
-    return value
+    for size in SERVER_MEMORY_CHOICES:
+        if abs(value - float(size)) < 1e-9:
+            return int(size) if float(size).is_integer() else float(size)
+    raise ValueError(f"Choose one of these amounts: {offered}.")
 
 
 def server_memory():
@@ -1657,7 +1683,8 @@ def memory_span(megabytes):
 
 def server_java_flags(memory_gb=None):
     """The Java memory flags for the server: -Xmx is the amount chosen, -Xms half of it."""
-    total = check_server_memory(memory_gb if memory_gb is not None else server_memory()) * 1024
+    gigs = check_server_memory(memory_gb if memory_gb is not None else server_memory())
+    total = int(round(gigs * 1024))
     return [f"-Xmx{memory_span(total)}", f"-Xms{memory_span(max(256, total // 2))}"]
 
 
@@ -3734,6 +3761,191 @@ def broadcast(server_folder, message, operator=None, emit=None):
         raise ValueError("Type the message to announce.")
     reply = _rcon(server_folder, f"say {message}", emit)
     log_action("announce", message, operator)
+    return reply
+
+
+# ------------------------------------------------------------- announcer
+
+ANNOUNCER_FILE = "announcer.json"
+ANNOUNCE_LEVELS = ("major", "regular", "minor")
+ANNOUNCE_LEVEL_LABELS = {
+    "major": "MAJOR restart",
+    "regular": "Regular restart",
+    "minor": "Minor restart",
+}
+ANNOUNCE_LEVEL_HEADS = {
+    "major": "!!! MAJOR RESTART !!!",
+    "regular": "-- SERVER RESTART --",
+    "minor": "~ MINOR RESTART ~",
+}
+ANNOUNCE_LEVEL_TEXTS = {
+    "major": ("A major restart is happening now. Please stop what you are doing and "
+              "find a safe place."),
+    "regular": "The server is restarting. You may be disconnected for a moment.",
+    "minor": "A quick minor restart is happening. Nothing to worry about.",
+}
+ANNOUNCE_COLORS = (
+    ("Red", "red"), ("Dark red", "dark_red"), ("Gold", "gold"), ("Yellow", "yellow"),
+    ("Green", "green"), ("Dark green", "dark_green"), ("Aqua", "aqua"),
+    ("Dark aqua", "dark_aqua"), ("Blue", "blue"), ("Dark blue", "dark_blue"),
+    ("Light purple", "light_purple"), ("Dark purple", "dark_purple"), ("White", "white"),
+    ("Gray", "gray"), ("Dark gray", "dark_gray"), ("Black", "black"),
+)
+ANNOUNCE_PREVIEW_COLORS = {
+    "black": "#000000", "dark_blue": "#0000AA", "dark_green": "#00AA00",
+    "dark_aqua": "#00AAAA", "dark_red": "#AA0000", "dark_purple": "#AA00AA",
+    "gold": "#FFAA00", "gray": "#AAAAAA", "dark_gray": "#555555", "blue": "#5555FF",
+    "green": "#55FF55", "aqua": "#55FFFF", "red": "#FF5555", "light_purple": "#FF55FF",
+    "yellow": "#FFFF55", "white": "#FFFFFF",
+}
+ANNOUNCE_DEFAULT_LEVEL = "regular"
+ANNOUNCE_DEFAULT_HEADING_COLOR = "gold"
+ANNOUNCE_DEFAULT_TEXT_COLOR = "white"
+
+
+def announcer_config_path():
+    return os.path.join(CONFIG_DIR, ANNOUNCER_FILE)
+
+
+def check_announce_level(value):
+    """One of the announcer's restart levels, falling back to regular."""
+    text = str(value or "").strip().lower()
+    if text in ANNOUNCE_LEVELS:
+        return text
+    for key, label in ANNOUNCE_LEVEL_LABELS.items():
+        if label.lower() == text or label.split()[0].lower() == text:
+            return key
+    return ANNOUNCE_DEFAULT_LEVEL
+
+
+def announce_color_label(code):
+    """The display name of a Minecraft colour code."""
+    for label, name in ANNOUNCE_COLORS:
+        if name == code:
+            return label
+    return "White"
+
+
+def check_announce_color(value, default=ANNOUNCE_DEFAULT_TEXT_COLOR):
+    """A Minecraft chat colour from its name or code, else the default."""
+    text = str(value or "").strip()
+    lowered = text.lower().replace(" ", "_")
+    if lowered in ANNOUNCE_PREVIEW_COLORS:
+        return lowered
+    for label, code in ANNOUNCE_COLORS:
+        if label.lower() == text.lower():
+            return code
+    return default
+
+
+def read_announcer():
+    """The saved announcer choice: restart level and the two chat colours."""
+    settings = {
+        "level": ANNOUNCE_DEFAULT_LEVEL,
+        "heading_color": ANNOUNCE_DEFAULT_HEADING_COLOR,
+        "text_color": ANNOUNCE_DEFAULT_TEXT_COLOR,
+    }
+    try:
+        with open(announcer_config_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return settings
+    if not isinstance(data, dict):
+        return settings
+    settings["level"] = check_announce_level(data.get("level"))
+    settings["heading_color"] = check_announce_color(
+        data.get("heading_color"), ANNOUNCE_DEFAULT_HEADING_COLOR)
+    settings["text_color"] = check_announce_color(
+        data.get("text_color"), ANNOUNCE_DEFAULT_TEXT_COLOR)
+    return settings
+
+
+def save_announcer(level="regular", heading_color="gold", text_color="white"):
+    """Remember the announcer choice so the page opens with it next time."""
+    settings = {
+        "level": check_announce_level(level),
+        "heading_color": check_announce_color(heading_color,
+                                              ANNOUNCE_DEFAULT_HEADING_COLOR),
+        "text_color": check_announce_color(text_color, ANNOUNCE_DEFAULT_TEXT_COLOR),
+    }
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    part = announcer_config_path() + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=1)
+    os.replace(part, announcer_config_path())
+    return settings
+
+
+def announcement_heading(level):
+    return ANNOUNCE_LEVEL_HEADS[check_announce_level(level)]
+
+
+def announcement_text(level="regular", message=""):
+    """The words of an announcement: what was typed, else the level's own words."""
+    cleaned = _clean_text(message)
+    if cleaned:
+        return cleaned
+    return ANNOUNCE_LEVEL_TEXTS[check_announce_level(level)]
+
+
+def restart_notice_text(level="regular"):
+    """What the five-minute warning before a scheduled restart says for a level."""
+    return RESTART_NOTICE_TEXTS[check_announce_level(level)]
+
+
+def announcement_components(level="regular", message="", heading_color=None,
+                            text_color=None):
+    """The tellraw text components for an announcement: coloured and styled."""
+    level = check_announce_level(level)
+    heading = check_announce_color(heading_color or ANNOUNCE_DEFAULT_HEADING_COLOR)
+    body_color = check_announce_color(text_color or ANNOUNCE_DEFAULT_TEXT_COLOR)
+    body = announcement_text(level, message)
+    head = ANNOUNCE_LEVEL_HEADS[level]
+    if level == "major":
+        rule = "=" * 40
+        return [
+            {"text": rule, "color": heading, "bold": True},
+            {"text": "\n"},
+            {"text": head, "color": heading, "bold": True},
+            {"text": "\n"},
+            {"text": body, "color": body_color},
+            {"text": "\n"},
+            {"text": rule, "color": heading, "bold": True},
+        ]
+    if level == "minor":
+        return [
+            {"text": f"{head} ", "color": heading, "bold": True},
+            {"text": body, "color": body_color},
+        ]
+    return [
+        {"text": head, "color": heading, "bold": True},
+        {"text": "\n"},
+        {"text": body, "color": body_color},
+    ]
+
+
+def announce_command(level="regular", message="", heading_color=None, text_color=None):
+    """The Minecraft command that shows the coloured announcement to everyone playing."""
+    components = announcement_components(level, message, heading_color, text_color)
+    payload = json.dumps(components, ensure_ascii=False, separators=(",", ":"))
+    return f"tellraw @a {payload}"
+
+
+def announcement_summary(level="regular", message=""):
+    """A short plain-words line about an announcement, for the action log."""
+    label = ANNOUNCE_LEVEL_LABELS[check_announce_level(level)]
+    return f"{label}: {announcement_text(level, message)}"
+
+
+def send_announcement(server_folder, level="regular", message="", heading_color=None,
+                      text_color=None, operator=None, emit=None):
+    """Send a coloured MAJOR, regular or minor announcement to the server over RCON."""
+    settings = save_announcer(level, heading_color or ANNOUNCE_DEFAULT_HEADING_COLOR,
+                              text_color or ANNOUNCE_DEFAULT_TEXT_COLOR)
+    command = announce_command(settings["level"], message, settings["heading_color"],
+                               settings["text_color"])
+    reply = _rcon(server_folder, command, emit)
+    log_action("announce", announcement_summary(settings["level"], message), operator)
     return reply
 
 
@@ -5866,8 +6078,17 @@ SCHEDULE_FILE = "schedule.json"
 SCHEDULE_JOB_ORDER = ("scan", "checkup", "backup", "restart")
 SCHEDULE_JOB_NAMES = {"scan": "Virus scan", "checkup": "Security checkup", "backup": "Backup",
                       "restart": "Restart the server"}
+SCHEDULE_FREQUENCIES = ("daily", "weekly", "weekdays", "monthly", "interval")
+SCHEDULE_INTERVAL_CHOICES = (1, 2, 3, 4, 6, 8, 12)
+MAX_SCHEDULE_TIMES = 12
 RESTART_NOTICE_SECONDS = 5 * 60
 RESTART_NOTICE_TEXT = "The Minecraft server will restart in 5 minutes."
+RESTART_NOTICE_TEXT_MAJOR = ("MAJOR RESTART in 5 minutes. Find a safe place and stop "
+                             "building.")
+RESTART_NOTICE_TEXT_MINOR = ("A quick minor restart is coming in 5 minutes. Nothing to "
+                             "worry about.")
+RESTART_NOTICE_TEXTS = {"major": RESTART_NOTICE_TEXT_MAJOR, "regular": RESTART_NOTICE_TEXT,
+                        "minor": RESTART_NOTICE_TEXT_MINOR}
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 WEEKDAY_UNITS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 SCHEDULE_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
@@ -5884,7 +6105,10 @@ def default_schedule():
         "enabled": False,
         "frequency": "weekly",
         "weekday": 0,
+        "monthday": 1,
+        "every_hours": 4,
         "time": "03:00",
+        "times": [],
         "jobs": {job: True for job in SCHEDULE_JOB_ORDER},
         "notify": False,
         "last": {},
@@ -5908,6 +6132,88 @@ def parse_schedule_time(text):
     return hour, minute
 
 
+def parse_schedule_times(text):
+    """One or more times of day, comma separated, as sorted HH:MM strings without repeats."""
+    raw = str(text or "").strip()
+    if not raw:
+        raise ValueError("Type at least one time as HH:MM, for example 03:30.")
+    parts = [part for part in re.split(r"[,;\s]+", raw) if part]
+    if len(parts) > MAX_SCHEDULE_TIMES:
+        raise ValueError(f"Please type at most {MAX_SCHEDULE_TIMES} times a day.")
+    times = []
+    for part in parts:
+        hour, minute = parse_schedule_time(part)
+        label = f"{hour:02d}:{minute:02d}"
+        if label not in times:
+            times.append(label)
+    return sorted(times)
+
+
+def parse_schedule_monthday(value):
+    """The day of the month (1 to 28) a monthly schedule runs on."""
+    try:
+        day = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a day of the month between 1 and 28.")
+    if not 1 <= day <= 28:
+        raise ValueError("Choose a day of the month between 1 and 28.")
+    return day
+
+
+def parse_schedule_interval(value):
+    """How many hours apart an interval schedule runs, as one of the choices it offers."""
+    offered = ", ".join(f"{hours}" for hours in SCHEDULE_INTERVAL_CHOICES)
+    text = str(value or "").strip().lower().split()
+    try:
+        hours = int(text[0]) if text else 0
+    except (TypeError, ValueError):
+        raise ValueError(f"Choose one of these gaps: {offered} hours.")
+    if hours not in SCHEDULE_INTERVAL_CHOICES:
+        raise ValueError(f"Choose one of these gaps: {offered} hours.")
+    return hours
+
+
+def schedule_times(state):
+    """The (hour, minute) pairs the schedule runs at.
+
+    An older file only has "time". A list of times in "times" is used when the single
+    "time" agrees with its first entry, so editing "time" alone still changes the run.
+    """
+    times = []
+    raw = state.get("times")
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            try:
+                times.append(parse_schedule_time(item))
+            except (ValueError, TypeError):
+                continue
+    single = None
+    try:
+        single = parse_schedule_time(state.get("time"))
+    except (ValueError, TypeError):
+        pass
+    if times:
+        times = sorted(set(times))
+        if single is not None and single != times[0]:
+            return [single]
+        return times[:MAX_SCHEDULE_TIMES]
+    return [single] if single is not None else []
+
+
+def schedule_interval_hours(state):
+    try:
+        return parse_schedule_interval(state.get("every_hours", 4))
+    except ValueError:
+        return 4
+
+
+def schedule_monthday(state):
+    try:
+        return parse_schedule_monthday(state.get("monthday", 1))
+    except ValueError:
+        return 1
+
+
 def read_schedule():
     """The saved schedule, with defaults for anything missing or not understood."""
     state = default_schedule()
@@ -5920,7 +6226,7 @@ def read_schedule():
         return state
     state["enabled"] = bool(data.get("enabled"))
     state["notify"] = bool(data.get("notify"))
-    if data.get("frequency") in ("daily", "weekly"):
+    if data.get("frequency") in SCHEDULE_FREQUENCIES:
         state["frequency"] = data["frequency"]
     try:
         weekday = int(data.get("weekday", 0))
@@ -5929,10 +6235,30 @@ def read_schedule():
     except (TypeError, ValueError):
         pass
     try:
+        state["monthday"] = parse_schedule_monthday(data.get("monthday", 1))
+    except ValueError:
+        pass
+    try:
+        state["every_hours"] = parse_schedule_interval(data.get("every_hours", 4))
+    except ValueError:
+        pass
+    try:
         parse_schedule_time(data.get("time"))
         state["time"] = str(data["time"]).strip()
     except ValueError:
         pass
+    saved_times = data.get("times")
+    if isinstance(saved_times, list):
+        valid = []
+        for item in saved_times:
+            try:
+                hour, minute = parse_schedule_time(item)
+            except (ValueError, TypeError):
+                continue
+            label = f"{hour:02d}:{minute:02d}"
+            if label not in valid:
+                valid.append(label)
+        state["times"] = sorted(valid)[:MAX_SCHEDULE_TIMES]
     jobs = data.get("jobs")
     if isinstance(jobs, dict):
         state["jobs"] = {job: bool(jobs.get(job, True)) for job in SCHEDULE_JOB_ORDER}
@@ -5960,23 +6286,56 @@ def schedule_jobs(state):
 
 
 def schedule_moment(state, now=None):
-    """The next planned time from the frequency, weekday and time, even when switched off."""
-    try:
-        hour, minute = parse_schedule_time(state.get("time"))
-    except ValueError:
+    """The next planned time from the frequency, day and time, even when switched off."""
+    times = schedule_times(state)
+    if not times:
         return None
     now = now or datetime.datetime.now()
-    moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if state.get("frequency") == "daily":
-        return moment if moment > now else moment + datetime.timedelta(days=1)
+    frequency = state.get("frequency", "weekly")
+    if frequency == "interval":
+        every = schedule_interval_hours(state)
+        start_hour, minute = times[0]
+        best = None
+        for day_offset in (-1, 0, 1, 2):
+            day = now.date() + datetime.timedelta(days=day_offset)
+            base = datetime.datetime.combine(day, datetime.time(hour=start_hour, minute=minute))
+            for step in range((24 // every) + 1):
+                candidate = base + datetime.timedelta(hours=step * every)
+                if candidate > now and (best is None or candidate < best):
+                    best = candidate
+        return best
+    best = None
     try:
         weekday = int(state.get("weekday", 0))
     except (TypeError, ValueError):
         weekday = 0
-    moment += datetime.timedelta(days=(weekday - now.weekday()) % 7)
-    if moment <= now:
-        moment += datetime.timedelta(days=7)
-    return moment
+    day_of_month = schedule_monthday(state)
+    for hour, minute in times:
+        moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if frequency == "daily":
+            if moment <= now:
+                moment += datetime.timedelta(days=1)
+        elif frequency == "weekdays":
+            steps = 0
+            while (moment <= now or moment.weekday() >= 5) and steps < 14:
+                moment += datetime.timedelta(days=1)
+                steps += 1
+        elif frequency == "monthly":
+            moment = moment.replace(day=day_of_month)
+            if moment <= now:
+                year, month = moment.year, moment.month
+                if month == 12:
+                    year, month = year + 1, 1
+                else:
+                    month += 1
+                moment = moment.replace(year=year, month=month, day=day_of_month)
+        else:  # weekly, and anything not understood
+            moment += datetime.timedelta(days=(weekday - now.weekday()) % 7)
+            if moment <= now:
+                moment += datetime.timedelta(days=7)
+        if best is None or moment < best:
+            best = moment
+    return best
 
 
 def schedule_next_run(state, now=None):
@@ -6199,17 +6558,42 @@ def schedule_command():
     return f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))} --run-schedule"
 
 
+def timer_calendars(state):
+    """The OnCalendar expressions for the schedule's frequency, day and times."""
+    times = schedule_times(state)
+    if not times:
+        raise ValueError("Please type at least one time as HH:MM, for example 03:30.")
+    frequency = state.get("frequency", "weekly")
+    calendars = []
+    if frequency == "interval":
+        every = schedule_interval_hours(state)
+        start_hour, minute = times[0]
+        hours = sorted({(start_hour + step * every) % 24 for step in range(24 // every)})
+        for hour in hours:
+            calendars.append(f"*-*-* {hour:02d}:{minute:02d}:00")
+        return calendars
+    if frequency == "monthly":
+        day = schedule_monthday(state)
+        for hour, minute in times:
+            calendars.append(f"*-*-{day:02d} {hour:02d}:{minute:02d}:00")
+        return calendars
+    try:
+        weekday = int(state.get("weekday", 0)) % 7
+    except (TypeError, ValueError):
+        weekday = 0
+    for hour, minute in times:
+        if frequency == "daily":
+            calendars.append(f"*-*-* {hour:02d}:{minute:02d}:00")
+        elif frequency == "weekdays":
+            calendars.append(f"Mon..Fri *-*-* {hour:02d}:{minute:02d}:00")
+        else:
+            calendars.append(f"{WEEKDAY_UNITS[weekday]} *-*-* {hour:02d}:{minute:02d}:00")
+    return calendars
+
+
 def timer_units(state):
     """(service text, timer text) for the saved schedule."""
-    hour, minute = parse_schedule_time(state.get("time"))
-    if state.get("frequency") == "daily":
-        calendar = f"*-*-* {hour:02d}:{minute:02d}:00"
-    else:
-        try:
-            weekday = int(state.get("weekday", 0))
-        except (TypeError, ValueError):
-            weekday = 0
-        calendar = f"{WEEKDAY_UNITS[weekday % 7]} *-*-* {hour:02d}:{minute:02d}:00"
+    calendars = timer_calendars(state)
     service = (
         "[Unit]\n"
         "Description=m73mz scheduled care\n\n"
@@ -6217,11 +6601,12 @@ def timer_units(state):
         "Type=oneshot\n"
         f"ExecStart={schedule_command()}\n"
     )
+    lines = "".join(f"OnCalendar={calendar}\n" for calendar in calendars)
     timer = (
         "[Unit]\n"
         "Description=Run the m73mz schedule\n\n"
         "[Timer]\n"
-        f"OnCalendar={calendar}\n"
+        f"{lines}"
         "Persistent=true\n\n"
         "[Install]\n"
         "WantedBy=timers.target\n"
