@@ -588,9 +588,22 @@ class TrafficPanel(ttk.Frame):
             ttk.Label(counts, textvariable=var, style="RowTitle.TLabel").grid(
                 row=0, column=column, sticky="w", padx=(0, 28))
 
+        ttk.Label(self, text="Visits each day", style="RowTitle.TLabel").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(14, 0))
+        self.daily = ttk.Treeview(self, columns=("day", "visits"), show="headings", height=7,
+                                  selectmode="none")
+        for column, heading, width in (("day", "Day", 260), ("visits", "Visits", 100)):
+            self.daily.heading(column, text=heading)
+            self.daily.column(column, width=width, anchor="w")
+        self.daily.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.daily_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.daily_var, style="CardMuted.TLabel",
+                  wraplength=780, justify="left").grid(row=4, column=0, columnspan=3,
+                                                       sticky="w", pady=(8, 0))
+
         self.text_var = tk.StringVar(value="")
         ttk.Label(self, textvariable=self.text_var, style="CardMuted.TLabel", wraplength=780,
-                  justify="left").grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
+                  justify="left").grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
         self._set_badge("Not read yet", "info")
 
     def _set_badge(self, text, kind):
@@ -611,6 +624,11 @@ class TrafficPanel(ttk.Frame):
         self.today_var.set(f"Visits today: {traffic['today']}")
         self.week_var.set(f"Visits this week: {traffic['week']}")
         self.busiest_var.set(f"Busiest page: {traffic['busiest'] or 'none yet'}")
+        self.daily.delete(*self.daily.get_children())
+        for day in traffic.get("daily") or []:
+            self.daily.insert("", "end", values=(day.get("label", day.get("date", "")),
+                                                 day.get("count", 0)))
+        self.daily_var.set(be.describe_daily_visits(traffic))
         self.text_var.set(be.describe_traffic(traffic))
         if not traffic["available"]:
             self._set_badge("No log yet", "info")
@@ -624,6 +642,8 @@ class TrafficPanel(ttk.Frame):
         self.today_var.set("Visits today: —")
         self.week_var.set("Visits this week: —")
         self.busiest_var.set("Busiest page: —")
+        self.daily.delete(*self.daily.get_children())
+        self.daily_var.set(f"The daily visits could not be read: {exc}")
         self.text_var.set(f"The visits could not be read: {exc}")
         self._set_badge("Could not read", "warn")
 

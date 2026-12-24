@@ -5070,6 +5070,130 @@ jobs:
           app._on_close()
           PY
 
+      - name: Test website visits day by day
+        run: |
+          xvfb-run -a python3 - <<'PY'
+          import datetime, os, tempfile, m73mz, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          backend.AUTOSTART_DIR = os.path.join(work, 'autostart')
+          backend.DATA_DIR = os.path.join(work, 'data')
+          backend.latest_release = lambda emit=None, etag='': {
+              'version': '1.0.0', 'date': '', 'page': '', 'deb_url': '', 'deb_name': ''}
+
+          now = datetime.datetime(2026, 5, 20, 10, 0, 0)  # a Wednesday
+          assert now.weekday() == 2
+
+          # No log yet: seven zero days, Today first, and it says the website has not been
+          # started yet.
+          missing = backend.website_traffic(now)
+          assert missing['available'] is False, missing
+          assert len(missing['daily']) == 7, missing['daily']
+          assert missing['daily'][0] == {'date': '2026-05-20', 'label': 'Today', 'count': 0}
+          assert missing['daily'][1]['label'] == 'Tuesday 19 May', missing['daily'][1]
+          assert missing['daily'][6]['label'] == 'Thursday 14 May', missing['daily'][6]
+          assert all(day['count'] == 0 for day in missing['daily']), missing['daily']
+          assert missing['daily_total'] == 0 and missing['previous_week'] == 0, missing
+          words = backend.describe_daily_visits(missing)
+          assert 'not been started' in words, words
+
+          q = chr(34)
+
+          def visit(when, page='/index.html'):
+              return '203.0.113.5 - - [%s] %sGET %s HTTP/1.1%s 200 -' % (when, q, page, q)
+
+          log = backend.ensure_access_log()
+          lines = [
+              visit('20/May/2026 09:00:00'),
+              visit('20/May/2026 09:05:00'),
+              visit('19/May/2026 20:00:00'),
+              visit('10/May/2026 08:00:00'),
+              visit('11/May/2026 08:00:00'),
+              visit('13/May/2026 08:00:00'),
+              visit('06/May/2026 08:00:00'),  # older than the week before, not counted
+              'not an access line at all',
+          ]
+          with open(log, 'w') as fh:
+              fh.write('\n'.join(lines) + '\n')
+
+          traffic = backend.website_traffic(now)
+          assert traffic['available'] is True, traffic
+          assert traffic['today'] == 2 and traffic['week'] == 3, traffic
+          assert traffic['busiest'] == '/index.html', traffic
+          assert len(traffic['daily']) == 7, traffic['daily']
+          counts = [day['count'] for day in traffic['daily']]
+          assert counts == [2, 1, 0, 0, 0, 0, 0], counts
+          assert traffic['daily'][0]['label'] == 'Today', traffic['daily'][0]
+          assert traffic['daily'][1]['label'] == 'Tuesday 19 May', traffic['daily'][1]
+          assert traffic['daily'][2]['label'] == 'Monday 18 May', traffic['daily'][2]
+          assert traffic['daily_total'] == 3, traffic
+          assert traffic['previous_week'] == 3, traffic
+          words = backend.describe_daily_visits(traffic)
+          assert '3 visits in the last seven days' in words, words
+          assert 'the same as the week before' in words, words
+
+          # Fewer and more than the week before are both said in plain words.
+          with open(log, 'w') as fh:
+              fh.write('\n'.join([
+                  visit('20/May/2026 09:00:00'),
+                  visit('10/May/2026 08:00:00'),
+                  visit('11/May/2026 08:00:00'),
+              ]) + '\n')
+          fewer = backend.describe_daily_visits(backend.website_traffic(now))
+          assert '1 fewer than the week before' in fewer, fewer
+          with open(log, 'w') as fh:
+              fh.write('\n'.join([
+                  visit('20/May/2026 09:00:00'),
+                  visit('19/May/2026 09:00:00'),
+                  visit('10/May/2026 08:00:00'),
+              ]) + '\n')
+          more = backend.describe_daily_visits(backend.website_traffic(now))
+          assert '1 more than the week before' in more, more
+
+          # A log with only old visits or no visits at all says so plainly.
+          with open(log, 'w') as fh:
+              fh.write(visit('06/May/2026 08:00:00') + '\n')
+          old = backend.website_traffic(now)
+          assert old['daily_total'] == 0, old
+          assert 'log is empty' in backend.describe_daily_visits(old), \
+              backend.describe_daily_visits(old)
+          with open(log, 'w'):
+              pass
+          empty = backend.website_traffic(now)
+          assert empty['daily_total'] == 0, empty
+          assert 'log is empty' in backend.describe_daily_visits(empty), empty
+          assert backend.describe_daily_visits(
+              {'available': True, 'daily': [], 'daily_total': 0,
+               'previous_week': 0}).startswith('No visits in the last seven days')
+
+          # The traffic panel shows the seven days, the existing numbers stay beside it.
+          app = m73mz.App()
+          panel = app.pages['website'].traffic
+          assert panel.daily.heading('day', 'text') == 'Day'
+          assert panel.daily.heading('visits', 'text') == 'Visits'
+          ready = {'available': True, 'log_path': log, 'today': 2, 'week': 3,
+                   'pages': [('/index.html', 2)], 'busiest': '/index.html',
+                   'daily': traffic['daily'], 'daily_total': 3, 'previous_week': 3}
+          panel._show(ready)
+          rows = [panel.daily.item(iid, 'values') for iid in panel.daily.get_children()]
+          assert len(rows) == 7, rows
+          assert rows[0][0] == 'Today' and str(rows[0][1]) == '2', rows[0]
+          assert rows[1][0] == 'Tuesday 19 May' and str(rows[1][1]) == '1', rows[1]
+          assert 'the same as the week before' in panel.daily_var.get(), panel.daily_var.get()
+          assert panel.today_var.get().endswith('2'), panel.today_var.get()
+          assert panel.week_var.get().endswith('3'), panel.week_var.get()
+          assert panel.busiest_var.get().endswith('/index.html'), panel.busiest_var.get()
+
+          panel._show(missing)
+          assert 'not been started' in panel.daily_var.get(), panel.daily_var.get()
+          rows = [panel.daily.item(iid, 'values') for iid in panel.daily.get_children()]
+          assert len(rows) == 7 and all(str(row[1]) == '0' for row in rows), rows
+          assert panel.badge.cget('text') == 'No log yet', panel.badge.cget('text')
+          app._on_close()
+          print('website visits day by day ok')
+          PY
+
       - name: Build package
         run: sh build-deb.sh
 

@@ -6992,6 +6992,7 @@ ACCESS_MONTHS = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6, "Ju
                  "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
 TRAFFIC_READ_LIMIT = 4 * 1024 * 1024
 TRAFFIC_TOP_PAGES = 5
+TRAFFIC_DAYS = 7
 
 
 def parse_access_time(text):
@@ -7024,12 +7025,30 @@ def access_page(request):
     return page
 
 
+def _daily_rows(counts, today):
+    """The seven days ending today, newest first, with today labelled Today."""
+    rows = []
+    for offset in range(TRAFFIC_DAYS):
+        day = today - datetime.timedelta(days=offset)
+        if offset == 0:
+            label = "Today"
+        else:
+            label = f"{day.strftime('%A')} {day.day} {day.strftime('%B')}"
+        rows.append({"date": day.isoformat(), "label": label, "count": counts.get(day, 0)})
+    return rows
+
+
 def count_traffic(text, now=None):
-    """Count the logged visits: how many today and this week, and the pages asked for most
-    this week (an old visit must not make a page look busy now)."""
+    """Count the logged visits: how many today and this week, the pages asked for most
+    this week (an old visit must not make a page look busy now), and each of the seven
+    days ending today with how the seven days compare with the seven days before."""
     now = now or datetime.datetime.now()
     today = now.date()
     week_start = today - datetime.timedelta(days=today.weekday())
+    previous_start = today - datetime.timedelta(days=2 * TRAFFIC_DAYS - 1)
+    previous_end = today - datetime.timedelta(days=TRAFFIC_DAYS)
+    counts = {}
+    previous_week = 0
     visits_today = 0
     visits_week = 0
     pages = {}
@@ -7043,6 +7062,10 @@ def count_traffic(text, now=None):
         day = when.date()
         if day == today:
             visits_today += 1
+        if today - datetime.timedelta(days=TRAFFIC_DAYS - 1) <= day <= today:
+            counts[day] = counts.get(day, 0) + 1
+        elif previous_start <= day <= previous_end:
+            previous_week += 1
         if not week_start <= day <= today:
             continue
         visits_week += 1
@@ -7050,15 +7073,20 @@ def count_traffic(text, now=None):
         if page:
             pages[page] = pages.get(page, 0) + 1
     top = sorted(pages.items(), key=lambda item: (-item[1], item[0]))[:TRAFFIC_TOP_PAGES]
+    daily = _daily_rows(counts, today)
     return {"today": visits_today, "week": visits_week, "pages": top,
-            "busiest": top[0][0] if top else ""}
+            "busiest": top[0][0] if top else "", "daily": daily,
+            "daily_total": sum(item["count"] for item in daily),
+            "previous_week": previous_week}
 
 
 def website_traffic(now=None):
     """The traffic summary worked out from the access log; nothing runs in the background."""
+    now = now or datetime.datetime.now()
     path = website_access_log()
     traffic = {"available": False, "log_path": path, "today": 0, "week": 0, "pages": [],
-               "busiest": ""}
+               "busiest": "", "daily": _daily_rows({}, now.date()), "daily_total": 0,
+               "previous_week": 0}
     try:
         size = os.path.getsize(path)
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -7095,6 +7123,29 @@ def describe_traffic(traffic):
         asked = ", ".join(f"{page} ({count})" for page, count in pages)
         text += f" Asked for most: {asked}."
     return text
+
+
+def describe_daily_visits(traffic):
+    """The seven-day list and how it compares with the week before, in plain words."""
+    if not traffic.get("available"):
+        return "No visitor log yet: the website has not been started yet."
+    daily = traffic.get("daily") or []
+    total = traffic.get("daily_total")
+    if total is None:
+        total = sum(item.get("count", 0) for item in daily)
+    previous = int(traffic.get("previous_week") or 0)
+    if not total:
+        return "No visits in the last seven days yet: the log is empty or has older visits only."
+    if not previous:
+        return f"{_visits(total)} in the last seven days; the week before had none."
+    difference = total - previous
+    if difference > 0:
+        return (f"{_visits(total)} in the last seven days: {difference} more than the week "
+                f"before ({_visits(previous)}).")
+    if difference < 0:
+        return (f"{_visits(total)} in the last seven days: {abs(difference)} fewer than the "
+                f"week before ({_visits(previous)}).")
+    return f"{_visits(total)} in the last seven days, the same as the week before."
 
 
 # ---------------------------------------------------- recent visitors
