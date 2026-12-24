@@ -25,41 +25,43 @@ FONT = ("DejaVu Sans", 11)
 FONT_SMALL = ("DejaVu Sans", 10)
 FONT_BOLD = ("DejaVu Sans", 11, "bold")
 FONT_TINY = ("DejaVu Sans", 9, "bold")
-HEADING_FONT = ("DejaVu Sans", 24, "bold")
-SECTION_FONT = ("DejaVu Sans", 13, "bold")
+HEADING_FONT = ("DejaVu Sans", 26, "bold")
+HERO_FONT = ("DejaVu Sans", 22, "bold")
+BRAND_FONT = ("DejaVu Sans", 22, "bold")
+SECTION_FONT = ("DejaVu Sans", 14, "bold")
 BIG_BUTTON_FONT = ("DejaVu Sans", 12, "bold")
 
-BG = "#f4f6fb"
+BG = "#eef2f8"
 CARD_BG = "#ffffff"
-BORDER = "#e2e7f0"
-LINE = "#cbd5e1"
-SIDEBAR_BG = "#0f172a"
-SIDEBAR_TEXT = "#9db0cb"
-SIDEBAR_HOVER = "#182338"
-SIDEBAR_ACTIVE = "#1d2c47"
-SIDEBAR_MARK = "#60a5fa"
-SIDEBAR_HEADING = "#667a96"
-TEXT = "#0f1b2d"
-MUTED = "#64748b"
-GREEN = "#067647"
-RED = "#b42318"
-AMBER = "#b54708"
-BLUE = "#2563eb"
-BLUE_DARK = "#1d4ed8"
-BLUE_SOFT = "#e8f0fe"
+BORDER = "#dbe4ef"
+LINE = "#c6d2e1"
+SIDEBAR_BG = "#0b1324"
+SIDEBAR_TEXT = "#94a6c0"
+SIDEBAR_HOVER = "#16223a"
+SIDEBAR_ACTIVE = "#1d2f50"
+SIDEBAR_MARK = "#6ea8ff"
+SIDEBAR_HEADING = "#6b7f9c"
+TEXT = "#0d1a2b"
+MUTED = "#5b6b80"
+GREEN = "#07815a"
+RED = "#b3261e"
+AMBER = "#a15a07"
+BLUE = "#2a5bd7"
+BLUE_DARK = "#2049b8"
+BLUE_SOFT = "#e8effd"
 
 STATUS_COLORS = {
-    "info": ("#f1f5f9", "#475569"),
-    "ok": ("#ecfdf3", GREEN),
-    "warn": ("#fff6e8", AMBER),
-    "bad": ("#fef2f2", RED),
+    "info": ("#eef2f8", "#475569"),
+    "ok": ("#e7f7f0", GREEN),
+    "warn": ("#fff5e4", AMBER),
+    "bad": ("#fdeeee", RED),
 }
 
 STATUS_BORDERS = {
-    "info": "#dce4ee",
-    "ok": "#b7e4c7",
-    "warn": "#f3d7a8",
-    "bad": "#f2c4be",
+    "info": "#d9e2ee",
+    "ok": "#bfe5d3",
+    "warn": "#f1d3a4",
+    "bad": "#efc5c1",
 }
 
 STATUS_ACCENTS = {
@@ -154,75 +156,79 @@ def make_styles(root):
     style.configure("CardTitle.TLabel", background=CARD_BG, foreground=TEXT, font=SECTION_FONT)
     style.configure("RowTitle.TLabel", background=CARD_BG, foreground=TEXT, font=FONT_BOLD)
 
-    style.configure("TButton", font=FONT_BOLD, padding=(14, 8), background=CARD_BG,
+    style.configure("TButton", font=FONT_BOLD, padding=(15, 9), background=CARD_BG,
                     foreground=TEXT, bordercolor=LINE, relief="flat", borderwidth=1)
     style.map("TButton",
-              background=[("pressed", "#e2e8f0"), ("active", "#f1f5fb"),
-                          ("disabled", "#f4f6fa")],
-              foreground=[("disabled", "#98a2b3")])
+              background=[("pressed", "#e3ebf6"), ("active", "#f2f6fc"),
+                          ("disabled", "#f5f7fa")],
+              foreground=[("disabled", "#9aa7b8")],
+              bordercolor=[("disabled", "#e4eaf2")])
     style.configure("Big.TButton", font=BIG_BUTTON_FONT, padding=(18, 10), background=CARD_BG,
                     foreground=TEXT, bordercolor=LINE, relief="flat", borderwidth=1)
     style.map("Big.TButton",
-              background=[("pressed", "#e2e8f0"), ("active", "#f1f5fb"),
-                          ("disabled", "#f4f6fa")],
-              foreground=[("disabled", "#98a2b3")])
+              background=[("pressed", "#e3ebf6"), ("active", "#f2f6fc"),
+                          ("disabled", "#f5f7fa")],
+              foreground=[("disabled", "#9aa7b8")],
+              bordercolor=[("disabled", "#e4eaf2")])
     style.configure("Primary.TButton", font=BIG_BUTTON_FONT, padding=(20, 11),
                     background=BLUE, foreground="#ffffff", bordercolor=BLUE,
                     relief="flat", borderwidth=1)
     style.map("Primary.TButton",
-              background=[("pressed", "#1e40af"), ("active", BLUE_DARK),
-                          ("disabled", "#bcd0f7")],
-              bordercolor=[("active", BLUE_DARK), ("disabled", "#bcd0f7")],
-              foreground=[("disabled", "#f4f8ff")])
-    style.configure("Danger.TButton", font=FONT_BOLD, padding=(14, 8), background=CARD_BG,
-                    foreground=RED, bordercolor="#f0c2bd", relief="flat", borderwidth=1)
+              background=[("pressed", "#173a94"), ("active", BLUE_DARK),
+                          ("disabled", "#bccdf5")],
+              bordercolor=[("active", BLUE_DARK), ("disabled", "#bccdf5")],
+              foreground=[("disabled", "#f3f7ff")])
+    style.configure("Danger.TButton", font=FONT_BOLD, padding=(15, 9), background=CARD_BG,
+                    foreground=RED, bordercolor="#efc5c1", relief="flat", borderwidth=1)
     style.map("Danger.TButton",
-              background=[("pressed", "#fbe3e1"), ("active", "#fef2f2"),
+              background=[("pressed", "#fbe5e4"), ("active", "#fef4f3"),
                           ("disabled", "#f8f4f4")],
               foreground=[("disabled", "#c9a6a2")])
     style.configure("Ghost.TButton", font=FONT_SMALL, padding=(10, 6), background=BG,
                     foreground=MUTED, bordercolor=BG, relief="flat", borderwidth=0)
-    style.map("Ghost.TButton", background=[("active", "#e7edf7")],
-              foreground=[("active", TEXT)])
-    style.configure("TEntry", fieldbackground="#ffffff", bordercolor=LINE,
-                    lightcolor="#ffffff", darkcolor="#ffffff", padding=(8, 6))
-    style.map("TEntry", bordercolor=[("focus", BLUE)])
-    style.configure("TCombobox", fieldbackground="#ffffff", background=CARD_BG,
-                    foreground=TEXT, bordercolor=LINE, lightcolor="#ffffff",
-                    darkcolor="#ffffff", padding=(7, 5))
+    style.map("Ghost.TButton", background=[("active", "#e3eaf6")],
+              foreground=[("active", TEXT), ("disabled", "#a7b2c2")])
+    style.configure("TEntry", fieldbackground="#ffffff", foreground=TEXT, bordercolor=LINE,
+                    lightcolor="#ffffff", darkcolor="#ffffff", padding=(10, 7))
+    style.map("TEntry", bordercolor=[("focus", BLUE)],
+              fieldbackground=[("disabled", "#f4f6fa")],
+              foreground=[("disabled", MUTED)])
+    style.configure("TCombobox", fieldbackground="#ffffff", background="#ffffff",
+                    foreground=TEXT, bordercolor=LINE, arrowcolor=MUTED,
+                    lightcolor="#ffffff", darkcolor="#ffffff", padding=(9, 6))
     style.map("TCombobox",
               fieldbackground=[("readonly", "#ffffff")],
               selectbackground=[("readonly", "#ffffff")],
               selectforeground=[("readonly", TEXT)],
               bordercolor=[("focus", BLUE)])
     style.configure("TCheckbutton", background=BG, foreground=TEXT, font=FONT,
-                    padding=(2, 3))
+                    padding=(2, 4))
     style.map("TCheckbutton", background=[("active", BG)], foreground=[("active", TEXT)])
-    style.configure("Treeview", font=FONT_SMALL, rowheight=30, background=CARD_BG,
+    style.configure("Treeview", font=FONT_SMALL, rowheight=32, background=CARD_BG,
                     fieldbackground=CARD_BG, foreground=TEXT, bordercolor=BORDER,
                     borderwidth=0)
     style.configure("Treeview.Heading", font=("DejaVu Sans", 10, "bold"),
-                    background="#f5f7fb", foreground=MUTED, relief="flat",
-                    borderwidth=0, padding=(8, 6))
-    style.map("Treeview.Heading", background=[("active", "#eef2f8")])
-    style.map("Treeview", background=[("selected", "#dbeafe")],
+                    background="#f4f7fb", foreground=MUTED, relief="flat",
+                    borderwidth=0, padding=(10, 8))
+    style.map("Treeview.Heading", background=[("active", "#eaf0f8")])
+    style.map("Treeview", background=[("selected", "#dce9fc")],
               foreground=[("selected", TEXT)])
     style.configure("Card.TCheckbutton", background=CARD_BG, foreground=TEXT, font=FONT,
-                    padding=(2, 3))
+                    padding=(2, 4))
     style.map("Card.TCheckbutton", background=[("active", CARD_BG)],
               foreground=[("active", TEXT)])
-    style.configure("Vertical.TScrollbar", background="#c8d3e3", troughcolor=BG,
-                    bordercolor=BG, arrowcolor=MUTED, lightcolor="#c8d3e3",
-                    darkcolor="#c8d3e3", relief="flat", borderwidth=0, arrowsize=12)
-    style.map("Vertical.TScrollbar", background=[("active", "#9aabc2")])
-    style.configure("Horizontal.TScrollbar", background="#c8d3e3", troughcolor=BG,
-                    bordercolor=BG, arrowcolor=MUTED, lightcolor="#c8d3e3",
-                    darkcolor="#c8d3e3", relief="flat", borderwidth=0, arrowsize=12)
-    style.map("Horizontal.TScrollbar", background=[("active", "#9aabc2")])
-    style.configure("Dark.Vertical.TScrollbar", background="#243044", troughcolor="#0b1220",
-                    bordercolor="#0b1220", arrowcolor="#8fa3bd", lightcolor="#243044",
-                    darkcolor="#243044", relief="flat", borderwidth=0, arrowsize=12)
-    style.map("Dark.Vertical.TScrollbar", background=[("active", "#334155")])
+    style.configure("Vertical.TScrollbar", background="#c5d1e1", troughcolor=BG,
+                    bordercolor=BG, arrowcolor=MUTED, lightcolor="#c5d1e1",
+                    darkcolor="#c5d1e1", relief="flat", borderwidth=0, arrowsize=12)
+    style.map("Vertical.TScrollbar", background=[("active", "#9fb2c9")])
+    style.configure("Horizontal.TScrollbar", background="#c5d1e1", troughcolor=BG,
+                    bordercolor=BG, arrowcolor=MUTED, lightcolor="#c5d1e1",
+                    darkcolor="#c5d1e1", relief="flat", borderwidth=0, arrowsize=12)
+    style.map("Horizontal.TScrollbar", background=[("active", "#9fb2c9")])
+    style.configure("Dark.Vertical.TScrollbar", background="#26374f", troughcolor="#0c1424",
+                    bordercolor="#0c1424", arrowcolor="#93a7c2", lightcolor="#26374f",
+                    darkcolor="#26374f", relief="flat", borderwidth=0, arrowsize=12)
+    style.map("Dark.Vertical.TScrollbar", background=[("active", "#3a4f6c")])
 
     try:
         tkfont.nametofont("TkFixedFont").configure(size=10)
@@ -252,10 +258,10 @@ class LogView(ttk.Frame):
     def __init__(self, master):
         super().__init__(master)
         self.text = tk.Text(
-            self, wrap="word", state="disabled", relief="flat", padx=14, pady=12,
-            bg="#0b1220", fg="#cbd5e1", insertbackground="#cbd5e1",
+            self, wrap="word", state="disabled", relief="flat", padx=16, pady=13,
+            bg="#0c1424", fg="#d4ddea", insertbackground="#d4ddea",
             selectbackground=BLUE, selectforeground="#ffffff",
-            highlightthickness=1, highlightbackground="#1e293b",
+            highlightthickness=1, highlightbackground="#22324b",
             font=tkfont.nametofont("TkFixedFont"), height=12,
         )
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.text.yview,
@@ -379,8 +385,8 @@ class PageLinks(tk.Frame):
         self.links = {}
         for key, label in entries:
             link = tk.Label(self, text=label, font=FONT_SMALL, bg=BG, fg=BLUE, cursor="hand2",
-                            padx=11, pady=4)
-            link.pack(side="left", padx=(0, 6))
+                            padx=12, pady=5)
+            link.pack(side="left", padx=(0, 8))
             link.bind("<Button-1>", lambda _event, k=key: self.command(k))
             link.bind("<Enter>", lambda _event, k=key: self._hover(k, True))
             link.bind("<Leave>", lambda _event, k=key: self._hover(k, False))
@@ -390,7 +396,7 @@ class PageLinks(tk.Frame):
     def _hover(self, key, over):
         if key == self.current:
             return
-        self.links[key].configure(bg="#eef4ff" if over else BG,
+        self.links[key].configure(bg="#e3ecfb" if over else BG,
                                   fg=BLUE_DARK if over else BLUE)
 
     def set_active(self, key):
@@ -412,9 +418,12 @@ class BasePage(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(5, weight=1)
 
-        ttk.Label(self, text=title, style="Heading.TLabel").grid(row=0, column=0, sticky="w")
+        head = ttk.Frame(self)
+        head.grid(row=0, column=0, sticky="w")
+        tk.Frame(head, bg=BLUE, width=5, height=28).pack(side="left", padx=(0, 12))
+        ttk.Label(head, text=title, style="Heading.TLabel").pack(side="left")
         heading = ttk.Frame(self)
-        heading.grid(row=1, column=0, sticky="ew", pady=(7, 18))
+        heading.grid(row=1, column=0, sticky="ew", pady=(8, 18))
         ttk.Label(heading, text=subtitle, style="Sub.TLabel", wraplength=820,
                   justify="left").pack(anchor="w")
         self.page_links = None
@@ -430,12 +439,18 @@ class BasePage(ttk.Frame):
         self.body.columnconfigure(0, weight=1)
 
         self.status_var = tk.StringVar(value="")
+        self.status_box = tk.Frame(self, bg=STATUS_COLORS["info"][0])
+        self.status_box.grid(row=3, column=0, sticky="ew", pady=(20, 10))
+        self.status_box.grid_remove()
+        self.status_stripe = tk.Frame(self.status_box, width=5,
+                                      bg=STATUS_ACCENTS["info"])
+        self.status_stripe.pack(side="left", fill="y")
         self.status_label = tk.Label(
-            self, textvariable=self.status_var, font=FONT_BOLD, anchor="w", justify="left",
-            wraplength=840, padx=18, pady=13, bg=STATUS_COLORS["info"][0], fg=TEXT,
+            self.status_box, textvariable=self.status_var, font=FONT_BOLD, anchor="w",
+            justify="left", wraplength=800, padx=16, pady=12,
+            bg=STATUS_COLORS["info"][0], fg=TEXT,
             highlightthickness=1, highlightbackground=STATUS_BORDERS["info"])
-        self.status_label.grid(row=3, column=0, sticky="ew", pady=(20, 10))
-        self.status_label.grid_remove()
+        self.status_label.pack(side="left", fill="x", expand=True)
 
         self.details_btn = ttk.Button(self, text="Show technical details", style="Ghost.TButton",
                                       command=self.toggle_details)
@@ -451,6 +466,8 @@ class BasePage(ttk.Frame):
     def set_status(self, text, kind="info", lock=False):
         bg, fg = STATUS_COLORS.get(kind, STATUS_COLORS["info"])
         edge = STATUS_BORDERS.get(kind, STATUS_BORDERS["info"])
+        self.status_box.configure(bg=bg)
+        self.status_stripe.configure(bg=STATUS_ACCENTS.get(kind, BLUE))
         self.status_label.configure(bg=bg, fg=fg, highlightbackground=edge)
         if lock:
             self._lock_icon = padlock_image(bg, fg)
@@ -458,7 +475,7 @@ class BasePage(ttk.Frame):
         else:
             self.status_label.configure(image="", compound="none")
         self.status_var.set(text)
-        self.status_label.grid()
+        self.status_box.grid()
 
     def toggle_details(self):
         self.show_details(not self._details_shown)
@@ -779,10 +796,12 @@ class HomePage(ttk.Frame):
         page = self.scroll.inner
         page.columnconfigure(0, weight=1)
 
-        ttk.Label(page, text="Your computer", style="Heading.TLabel").grid(row=0, column=0,
-                                                                           sticky="w")
+        head = ttk.Frame(page)
+        head.grid(row=0, column=0, sticky="w")
+        tk.Frame(head, bg=BLUE, width=5, height=28).pack(side="left", padx=(0, 12))
+        ttk.Label(head, text="Your computer", style="Heading.TLabel").pack(side="left")
         top = ttk.Frame(page)
-        top.grid(row=1, column=0, sticky="ew", pady=(7, 18))
+        top.grid(row=1, column=0, sticky="ew", pady=(8, 18))
         ttk.Label(top, text="Everything this app can do, with a button for each job.",
                   style="Sub.TLabel").pack(anchor="w")
         tk.Frame(top, bg=BORDER, height=1).pack(fill="x", pady=(16, 0))
@@ -793,13 +812,13 @@ class HomePage(ttk.Frame):
         self.hero_bar = tk.Frame(hero, bg=BLUE, width=5)
         self.hero_bar.grid(row=0, column=0, sticky="ns")
         inner = tk.Frame(hero, bg=CARD_BG)
-        inner.grid(row=0, column=1, sticky="ew", padx=26, pady=24)
+        inner.grid(row=0, column=1, sticky="ew", padx=28, pady=26)
         inner.columnconfigure(0, weight=1)
 
         self.pill = make_badge(inner, text="Checking this computer…", padx=12, pady=5,
                                bg=STATUS_COLORS["info"][0], fg=STATUS_COLORS["info"][1])
         self.pill.grid(row=0, column=0, sticky="w")
-        self.banner = tk.Label(inner, text="", font=("DejaVu Sans", 20, "bold"), bg=CARD_BG,
+        self.banner = tk.Label(inner, text="", font=HERO_FONT, bg=CARD_BG,
                                fg=TEXT, anchor="w", justify="left", wraplength=760)
         self.banner.grid(row=1, column=0, sticky="w", pady=(12, 6))
         self.note = tk.Label(inner, text="", font=FONT, bg=CARD_BG, fg=MUTED, anchor="w",
@@ -4511,6 +4530,9 @@ class MinecraftPage(BasePage):
         self.update_btn = ttk.Button(row10, text="Update selected plugin",
                                       command=self.update_selected, state="disabled")
         self.update_btn.grid(row=0, column=1, padx=(8, 0))
+        self.update_all_btn = ttk.Button(row10, text="Update all plugins",
+                                          command=self.update_all, state="disabled")
+        self.update_all_btn.grid(row=0, column=2, padx=(8, 0))
         self._job_running = False
 
         self.set_status("Search for a plugin above, or look at the plugins already in your "
@@ -4528,7 +4550,8 @@ class MinecraftPage(BasePage):
         buttons = [self.find_btn, self.search_btn, self.install_btn, self.refresh_btn,
                    self.check_updates_btn]
         buttons += [b for b in (self.enable_btn, self.disable_btn, self.remove_btn,
-                                self.update_btn) if not b.instate(["disabled"])]
+                                self.update_btn, self.update_all_btn)
+                    if not b.instate(["disabled"])]
         return buttons
 
     def _start_network_job(self, work, busy_text, on_finish, on_error):
@@ -4669,7 +4692,8 @@ class MinecraftPage(BasePage):
             return
         if updates:
             self.set_status(f"{len(updates)} plugin(s) have an update. Choose one and press "
-                            "“Update selected plugin”.", "ok")
+                            "“Update selected plugin”, or press “Update all plugins”.",
+                            "ok")
             return
         self.set_status("All the installed Modrinth plugins are up to date.", "ok")
 
@@ -6877,6 +6901,8 @@ class NavItem(tk.Frame):
         self.configure(bg=bg)
         self.mark.configure(bg=bg)
         self.label.configure(bg=bg, fg=fg)
+        if self.icon is not None:
+            self.icon.configure(bg=bg)
 
     def set_active(self, active):
         self.active = bool(active)
@@ -7711,15 +7737,15 @@ class App(tk.Tk):
         brand.pack(fill="x", padx=22, pady=(16, 12))
         brand_row = tk.Frame(brand, bg=SIDEBAR_BG)
         brand_row.pack(fill="x")
-        tk.Frame(brand_row, bg=SIDEBAR_MARK, width=4, height=44).pack(
+        tk.Frame(brand_row, bg=SIDEBAR_MARK, width=5, height=44).pack(
             side="left", padx=(0, 12), fill="y")
         brand_text = tk.Frame(brand_row, bg=SIDEBAR_BG)
         brand_text.pack(side="left")
-        tk.Label(brand_text, text="m73mz", font=("DejaVu Sans", 20, "bold"), bg=SIDEBAR_BG,
+        tk.Label(brand_text, text="m73mz", font=BRAND_FONT, bg=SIDEBAR_BG,
                  fg="#ffffff").pack(anchor="w")
         tk.Label(brand_text, text="Easy computer care", font=FONT_SMALL, bg=SIDEBAR_BG,
                  fg=SIDEBAR_TEXT).pack(anchor="w", pady=(1, 0))
-        tk.Frame(sidebar, bg="#1b2639", height=1).pack(fill="x", padx=22, pady=(0, 8))
+        tk.Frame(sidebar, bg="#1a2942", height=1).pack(fill="x", padx=22, pady=(0, 8))
 
         self.nav_items = {}
         tube_images = {"idle": test_tube_image(SIDEBAR_BG, SIDEBAR_TEXT),
@@ -7738,7 +7764,7 @@ class App(tk.Tk):
 
         footer = tk.Frame(sidebar, bg=SIDEBAR_BG)
         footer.pack(side="bottom", fill="x")
-        tk.Frame(footer, bg="#1b2639", height=1).pack(fill="x", padx=22, pady=(0, 8))
+        tk.Frame(footer, bg="#1a2942", height=1).pack(fill="x", padx=22, pady=(0, 8))
         tk.Label(footer, text="A password window may open.\nThat is normal.", font=FONT_SMALL,
                  bg=SIDEBAR_BG, fg=SIDEBAR_HEADING, justify="left", anchor="w").pack(
             fill="x", padx=22, pady=(0, 10))
