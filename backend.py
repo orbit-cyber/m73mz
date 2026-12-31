@@ -1010,15 +1010,30 @@ def _clean_login(entry):
     return None
 
 
-def website_settings():
-    """The Lock down options saved for the website, with sensible defaults for anything missing."""
+WEBSITE_DEFAULT_PORT = 8000
+
+
+def _read_website_config():
     try:
         with open(website_config_path(), encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         data = {}
-    if not isinstance(data, dict):
-        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_website_config(data):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = website_config_path()
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1)
+    os.chmod(part, stat.S_IRUSR | stat.S_IWUSR)
+    os.replace(part, path)
+
+
+def _website_settings_from(data):
+    """The Lock down options in one saved block, with defaults for anything missing."""
     settings = dict(WEBSITE_DEFAULTS)
     settings["logins"] = []
     settings["redirects"] = []
@@ -1045,8 +1060,8 @@ def website_settings():
     return settings
 
 
-def save_website_settings(settings):
-    """Keep the website options in the user's config; only password hashes are written."""
+def _settings_for_saving(settings):
+    """Check the options and return the clean block written to the config."""
     state = dict(WEBSITE_DEFAULTS)
     state["logins"] = []
     state["redirects"] = []
@@ -1065,13 +1080,211 @@ def save_website_settings(settings):
     state["logins"] = logins
     state["auth"] = logins[0] if logins else None
     state["redirects"] = _validate_website_redirects(settings.get("redirects", []))
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    path = website_config_path()
-    part = path + ".part"
-    with open(part, "w", encoding="utf-8") as fh:
-        json.dump(state, fh, indent=1)
-    os.chmod(part, stat.S_IRUSR | stat.S_IWUSR)
-    os.replace(part, path)
+    return state
+
+
+def _public_site(site):
+    return {"id": site["id"], "name": site["name"], "folder": site["folder"],
+            "port": site["port"]}
+
+
+def _clean_site(entry, index=0):
+    """One saved website with its own lock down settings, or None when it is unusable."""
+    if not isinstance(entry, dict):
+        return None
+    site_id = str(entry.get("id") or "").strip() or f"site-{index + 1}"
+    name = " ".join(str(entry.get("name") or "").split())
+    folder = str(entry.get("folder") or "").strip()
+    if not name:
+        name = os.path.basename(folder.rstrip("/")) or "My website"
+    try:
+        port = website_port_number(entry.get("port", WEBSITE_DEFAULT_PORT))
+    except ValueError:
+        port = WEBSITE_DEFAULT_PORT
+    site = {"id": site_id, "name": name, "folder": folder, "port": port}
+    site.update(_website_settings_from(entry))
+    return site
+
+
+def _saved_sites(data):
+    """The websites in the config; one made from the old single-site settings when none."""
+    sites = []
+    seen = set()
+    raw = data.get("sites")
+    if isinstance(raw, list):
+        for index, entry in enumerate(raw):
+            site = _clean_site(entry, index)
+            if site is None or site["id"] in seen:
+                continue
+            seen.add(site["id"])
+            sites.append(site)
+    if not sites:
+        folder = saved_folders().get("website") or default_site_folder()
+        site = {"id": "main", "name": "My website", "folder": folder,
+                "port": WEBSITE_DEFAULT_PORT}
+        site.update(_website_settings_from(data))
+        sites.append(site)
+    return sites
+
+
+def website_sites():
+    """Every website this computer shows: [{'id', 'name', 'folder', 'port'}, ...]."""
+    return [_public_site(site) for site in _saved_sites(_read_website_config())]
+
+
+def current_website():
+    """The website chosen on the My website page."""
+    data = _read_website_config()
+    sites = _saved_sites(data)
+    current = str(data.get("current") or "").strip()
+    for site in sites:
+        if site["id"] == current:
+            return _public_site(site)
+    return _public_site(sites[0])
+
+
+def select_website(site_id):
+    """Choose which website the My website page shows, and remember it."""
+    data = _read_website_config()
+    sites = _saved_sites(data)
+    chosen = next((site for site in sites if site["id"] == site_id), None)
+    if chosen is None:
+        raise ValueError("That website is no longer in the list.")
+    data["sites"] = sites
+    data["current"] = chosen["id"]
+    _write_website_config(data)
+    return _public_site(chosen)
+
+
+def _check_site_port(sites, port, skip_id=None):
+    number = website_port_number(port)
+    for site in sites:
+        if site["id"] != skip_id and site["port"] == number:
+            raise ValueError(
+                f"Port {number} is already used by “{site['name']}”. Choose another port.")
+    return number
+
+
+def add_website(name, folder, port):
+    """Add a website with its own folder and port; returns its public details."""
+    clean_name = " ".join(str(name or "").split())
+    if not clean_name:
+        raise ValueError("Type a name for the website, for example “Family photos”.")
+    text = str(folder or "").strip()
+    if not text:
+        raise ValueError("Choose a folder for the website's web pages.")
+    folder = os.path.abspath(os.path.expanduser(text))
+    data = _read_website_config()
+    sites = _saved_sites(data)
+    number = _check_site_port(sites, port)
+    used = {site["id"] for site in sites}
+    index = 1
+    while f"site-{index}" in used:
+        index += 1
+    site = {"id": f"site-{index}", "name": clean_name, "folder": folder, "port": number}
+    site.update(_website_settings_from({}))
+    sites.append(site)
+    data["sites"] = sites
+    data["current"] = site["id"]
+    _write_website_config(data)
+    return _public_site(site)
+
+
+def update_website(site_id, name=None, folder=None, port=None):
+    """Change a website's name, folder or port; returns its public details."""
+    data = _read_website_config()
+    sites = _saved_sites(data)
+    target = next((site for site in sites if site["id"] == site_id), None)
+    if target is None:
+        raise ValueError("That website is no longer in the list.")
+    if name is not None:
+        clean_name = " ".join(str(name).split())
+        if not clean_name:
+            raise ValueError("Type a name for the website, for example “Family photos”.")
+        target["name"] = clean_name
+    if folder is not None:
+        text = str(folder).strip()
+        if not text:
+            raise ValueError("Choose a folder for the website's web pages.")
+        target["folder"] = os.path.abspath(os.path.expanduser(text))
+    if port is not None:
+        target["port"] = _check_site_port(sites, port, skip_id=site_id)
+    data["sites"] = sites
+    if not str(data.get("current") or "").strip():
+        data["current"] = site_id
+    _write_website_config(data)
+    return _public_site(target)
+
+
+def remove_website(site_id):
+    """Take a website off the list; its folder and files are left alone."""
+    data = _read_website_config()
+    sites = _saved_sites(data)
+    target = next((site for site in sites if site["id"] == site_id), None)
+    if target is None:
+        raise ValueError("That website is no longer in the list.")
+    if len(sites) <= 1:
+        raise ValueError(
+            "Keep at least one website. You can change its name, folder and port instead.")
+    remaining = [site for site in sites if site["id"] != site_id]
+    data["sites"] = remaining
+    if str(data.get("current") or "").strip() == site_id:
+        data["current"] = remaining[0]["id"]
+    _write_website_config(data)
+    return [_public_site(site) for site in remaining]
+
+
+def website_settings(site_id=None):
+    """The Lock down options of one website (the chosen one by default)."""
+    data = _read_website_config()
+    raw = data.get("sites")
+    if isinstance(raw, list) and raw:
+        sites = _saved_sites(data)
+        chosen = None
+        if site_id:
+            chosen = next((site for site in sites if site["id"] == site_id), None)
+        if chosen is None:
+            current = str(data.get("current") or "").strip()
+            chosen = next((site for site in sites if site["id"] == current), sites[0])
+        return _website_settings_from(chosen)
+    return _website_settings_from(data)
+
+
+def website_settings_for(folder, port):
+    """The options of the website at this folder and port, else the chosen website's."""
+    folder = os.path.abspath(os.path.expanduser(str(folder or "")))
+    try:
+        number = website_port_number(port)
+    except ValueError:
+        number = None
+    for site in _saved_sites(_read_website_config()):
+        site_folder = (os.path.abspath(os.path.expanduser(site["folder"]))
+                       if site["folder"] else "")
+        if site_folder == folder and (number is None or site["port"] == number):
+            return _website_settings_from(site)
+    return website_settings()
+
+
+def save_website_settings(settings, site_id=None):
+    """Keep the website options in the user's config; only password hashes are written."""
+    state = _settings_for_saving(settings)
+    data = _read_website_config()
+    raw = data.get("sites")
+    if isinstance(raw, list) and raw:
+        sites = _saved_sites(data)
+        chosen = None
+        if site_id:
+            chosen = next((site for site in sites if site["id"] == site_id), None)
+        if chosen is None:
+            current = str(data.get("current") or "").strip()
+            chosen = next((site for site in sites if site["id"] == current), sites[0])
+        chosen.update(state)
+        data["sites"] = sites
+        data["current"] = chosen["id"]
+        _write_website_config(data)
+        return state
+    data.update(state)
+    _write_website_config(data)
     return state
 
 
@@ -1119,52 +1332,52 @@ def website_is_protected(settings=None):
     return bool(website_logins(settings)) or bool(settings.get("local_only"))
 
 
-def add_website_login(username, password):
+def add_website_login(username, password, site_id=None):
     """Add one person who may enter, or give a name already on the list a new password."""
     name = " ".join(str(username or "").split())
     if not name:
         raise ValueError("Type the name of the person who may enter, and a password for them.")
     if not password:
         raise ValueError("Type a password for that person first.")
-    settings = website_settings()
+    settings = website_settings(site_id)
     for entry in settings["logins"]:
         if entry["username"] == name:
             entry["hash"] = hash_password(password)
-            save_website_settings(settings)
+            save_website_settings(settings, site_id)
             return settings
     settings["logins"].append({"username": name, "hash": hash_password(password)})
-    save_website_settings(settings)
+    save_website_settings(settings, site_id)
     return settings
 
 
-def remove_website_login(username):
+def remove_website_login(username, site_id=None):
     """Take one person off the list of those who may enter."""
     name = " ".join(str(username or "").split())
-    settings = website_settings()
+    settings = website_settings(site_id)
     settings["logins"] = [entry for entry in settings["logins"]
                           if entry["username"] != name]
-    save_website_settings(settings)
+    save_website_settings(settings, site_id)
     return settings
 
 
-def set_website_password(username, password):
+def set_website_password(username, password, site_id=None):
     """Keep one name and the hash of its password on the list, replacing anyone who was there."""
     name = " ".join(str(username or "").split())
     if not name:
         raise ValueError("Type the name of the person who may enter, and a password for them.")
     if not password:
         raise ValueError("Type a password for that person first.")
-    settings = website_settings()
+    settings = website_settings(site_id)
     settings["logins"] = [{"username": name, "hash": hash_password(password)}]
-    save_website_settings(settings)
+    save_website_settings(settings, site_id)
     return settings
 
 
-def clear_website_password():
+def clear_website_password(site_id=None):
     """Take everyone off the list, so the website no longer asks for a name and password."""
-    settings = website_settings()
+    settings = website_settings(site_id)
     settings["logins"] = []
-    save_website_settings(settings)
+    save_website_settings(settings, site_id)
     return settings
 
 

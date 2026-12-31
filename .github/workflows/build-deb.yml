@@ -240,6 +240,36 @@ jobs:
           app.update()
           assert website.settings['redirects'] == []
           assert 'No redirects saved' in website.redirect_rows.winfo_children()[0].cget('text')
+          assert website.sites_list.size() == 1, website.sites_list.get(0, 'end')
+          assert website.add_site_btn.cget('text') == 'Add website…'
+          assert website.edit_site_btn.cget('text') == 'Edit website…'
+          assert website.remove_site_btn.cget('text') == 'Remove website'
+          extra_folder = os.path.join(tempfile.mkdtemp(), 'second-site')
+          os.makedirs(extra_folder)
+          assert website._add_site_from_dialog('Second site', extra_folder, '8002') is None
+          app.update()
+          assert [s['name'] for s in website.sites] == ['My website', 'Second site'], website.sites
+          assert website.sites_list.size() == 2
+          assert website._current_site_id == website.sites[1]['id']
+          assert website.folder_var.get() == extra_folder, website.folder_var.get()
+          assert website.port_var.get() == '8002', website.port_var.get()
+          assert website._edit_site_from_dialog('Renamed site', extra_folder, '8003') is None
+          app.update()
+          assert website.sites[1]['name'] == 'Renamed site', website.sites
+          assert website.port_var.get() == '8003', website.port_var.get()
+          conflict = website._add_site_from_dialog('Another', extra_folder, '8003')
+          assert conflict and 'already used' in conflict, conflict
+          assert len(website.sites) == 2
+          real_askyesno = m73mz.messagebox.askyesno
+          m73mz.messagebox.askyesno = lambda title, text, parent=None: True
+          try:
+              website.remove_site()
+          finally:
+              m73mz.messagebox.askyesno = real_askyesno
+          app.update()
+          assert website.sites_list.size() == 1, website.sites
+          assert website._current_site_id == website.sites[0]['id']
+          assert website.port_var.get() == '8000', website.port_var.get()
 
           upload_work = tempfile.mkdtemp()
           upload_root = os.path.join(upload_work, 'site')
@@ -2544,6 +2574,108 @@ jobs:
           server.stop()
           print('website lock down ok')
           "
+
+      - name: Test managing several websites
+        run: |
+          python3 - <<'PY'
+          import os, stat, tempfile, urllib.request, backend
+
+          work = tempfile.mkdtemp()
+          backend.CONFIG_DIR = os.path.join(work, 'config')
+          os.makedirs(backend.CONFIG_DIR)
+          first = os.path.join(work, 'one')
+          second = os.path.join(work, 'two')
+          os.makedirs(first)
+          os.makedirs(second)
+          open(os.path.join(first, 'index.html'), 'w').write('one')
+          open(os.path.join(second, 'index.html'), 'w').write('two')
+
+          # With nothing set up there is one website, the one that was already there.
+          sites = backend.website_sites()
+          assert len(sites) == 1 and sites[0]['name'] == 'My website', sites
+          assert backend.current_website()['id'] == sites[0]['id']
+          assert sites[0]['port'] == 8000, sites
+
+          # It carries the old single-site lock down options.
+          backend.add_website_login('ann', 'hunter2')
+          assert backend.website_login_names() == ['ann']
+
+          # Add a second website with its own folder, port and settings.
+          added = backend.add_website('Family photos', second, 8001)
+          assert added['name'] == 'Family photos' and added['port'] == 8001, added
+          assert backend.current_website()['id'] == added['id']
+          sites = backend.website_sites()
+          assert [s['name'] for s in sites] == ['My website', 'Family photos'], sites
+          assert backend.website_login_names() == [], 'the new website starts with no logins'
+          assert backend.website_login_names(backend.website_settings(sites[0]['id'])) == ['ann']
+
+          # The name, folder and port are checked.
+          for bad in (dict(name='', folder=second, port=8002),
+                      dict(name='Third', folder='', port=8002),
+                      dict(name='Third', folder=second, port=8001),
+                      dict(name='Third', folder=second, port='abc')):
+              try:
+                  backend.add_website(**bad)
+                  raise AssertionError('expected ValueError for %r' % (bad,))
+              except ValueError:
+                  pass
+          assert len(backend.website_sites()) == 2
+
+          # Edit the first website; the chosen website stays chosen.
+          main = backend.website_sites()[0]
+          changed = backend.update_website(main['id'], name='My portfolio', folder=first,
+                                           port=8100)
+          assert changed['name'] == 'My portfolio' and changed['port'] == 8100, changed
+          assert backend.current_website()['id'] == added['id'], 'editing keeps the choice'
+          assert backend.website_login_names(backend.website_settings(main['id'])) == ['ann']
+          try:
+              backend.update_website(main['id'], port=8001)
+              raise AssertionError('expected the other website port to be refused')
+          except ValueError:
+              pass
+
+          # Each website keeps its own settings.
+          settings = backend.website_settings(added['id'])
+          settings['redirects'] = [{'old': '/old', 'new': '/index.html'}]
+          settings['local_only'] = True
+          backend.save_website_settings(settings, added['id'])
+          assert backend.website_settings(added['id'])['redirects'] == [
+              {'old': '/old', 'new': '/index.html'}]
+          assert backend.website_settings(added['id'])['local_only'] is True
+          assert backend.website_settings(main['id'])['redirects'] == []
+          assert backend.website_settings(main['id'])['local_only'] is False
+
+          # Selecting a website is remembered.
+          backend.select_website(main['id'])
+          assert backend.current_website()['id'] == main['id']
+
+          # Two websites can be served at the same time on their own ports.
+          one = backend.WebsiteServer()
+          two = backend.WebsiteServer()
+          one_settings = dict(backend.website_settings(main['id']), logins=[], auth=None)
+          one.start(first, 8770, lambda line: None, settings=one_settings)
+          two_settings = dict(backend.website_settings(added['id']), local_only=False)
+          two.start(second, 8771, lambda line: None, settings=two_settings)
+          try:
+              assert urllib.request.urlopen('http://127.0.0.1:8770/').read() == b'one'
+              assert urllib.request.urlopen('http://127.0.0.1:8771/').read() == b'two'
+          finally:
+              one.stop()
+              two.stop()
+
+          # Remove one after the other; the last website stays.
+          remaining = backend.remove_website(added['id'])
+          assert [s['name'] for s in remaining] == ['My portfolio'], remaining
+          try:
+              backend.remove_website(remaining[0]['id'])
+              raise AssertionError('expected the last website to stay')
+          except ValueError:
+              pass
+          assert len(backend.website_sites()) == 1
+          mode = stat.S_IMODE(os.stat(backend.website_config_path()).st_mode)
+          assert mode == 0o600, oct(mode)
+          print('managing several websites ok')
+          PY
 
       - name: Test the intrusion blocking panel
         run: |

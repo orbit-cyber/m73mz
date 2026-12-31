@@ -3836,23 +3836,132 @@ class WebsiteCheckPanel(ttk.Frame):
         self.missing_note.grid_remove()
         self._set_summary(f"The website could not be checked: {exc}", "warn")
 
+    def reset(self):
+        """Clear the last result when another website is chosen."""
+        self._job = None
+        self.pages.delete(*self.pages.get_children())
+        self.missing.delete(*self.missing.get_children())
+        self.pages_title.grid_remove()
+        self.pages.grid_remove()
+        self.missing_title.grid_remove()
+        self.missing.grid_remove()
+        self.missing_note.grid_remove()
+        self._set_summary(
+            "Press “Check my website” to look through your pages for missing links and "
+            "pictures. Nothing in your folder is changed.", "info")
+
+
+class WebsiteEditDialog(tk.Toplevel):
+    """A small window for adding a website or changing its name, folder and port."""
+
+    def __init__(self, master, title, name="", folder="", port=8000, on_save=None):
+        super().__init__(master)
+        self.title(title)
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.on_save = on_save
+        self.name_var = tk.StringVar(value=name)
+        self.folder_var = tk.StringVar(value=folder)
+        self.port_var = tk.StringVar(value=str(port))
+        self.error_var = tk.StringVar(value="")
+        body = ttk.Frame(self, padding=(18, 16))
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        ttk.Label(body, text="Website name:").grid(row=0, column=0, sticky="w", pady=(0, 8))
+        self.name_entry = ttk.Entry(body, textvariable=self.name_var, width=36)
+        self.name_entry.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=(0, 8))
+        ttk.Label(body, text="Folder with the web pages:").grid(row=1, column=0, sticky="w",
+                                                                 pady=(0, 8))
+        self.folder_entry = ttk.Entry(body, textvariable=self.folder_var, width=36)
+        self.folder_entry.grid(row=1, column=1, sticky="ew", padx=(10, 8), pady=(0, 8))
+        self.choose_btn = ttk.Button(body, text="Choose…", command=self.choose_folder)
+        self.choose_btn.grid(row=1, column=2, sticky="e", pady=(0, 8))
+        ttk.Label(body, text="Port number:").grid(row=2, column=0, sticky="w")
+        self.port_entry = ttk.Entry(body, textvariable=self.port_var, width=8)
+        self.port_entry.grid(row=2, column=1, sticky="w", padx=(10, 0))
+        self.error_label = tk.Label(body, textvariable=self.error_var, font=FONT_SMALL, bg=BG,
+                                    fg=RED, anchor="w", justify="left", wraplength=420)
+        self.error_label.grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        buttons = ttk.Frame(body)
+        buttons.grid(row=4, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        self.save_btn = ttk.Button(buttons, text="Save", style="Primary.TButton",
+                                   command=self.save)
+        self.save_btn.grid(row=0, column=0)
+        self.cancel_btn = ttk.Button(buttons, text="Cancel", command=self.destroy)
+        self.cancel_btn.grid(row=0, column=1, padx=(8, 0))
+        for entry in (self.name_entry, self.folder_entry, self.port_entry):
+            entry.bind("<Return>", lambda _event: self.save())
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.transient(master)
+        self.grab_set()
+        self.name_entry.focus_set()
+
+    def choose_folder(self):
+        current = os.path.expanduser(self.folder_var.get().strip() or "~")
+        initial = current if os.path.isdir(current) else os.path.expanduser("~")
+        chosen = filedialog.askdirectory(parent=self, initialdir=initial,
+                                         title="Choose a folder with web pages")
+        if chosen:
+            self.folder_var.set(chosen)
+
+    def save(self):
+        if self.on_save is not None:
+            error = self.on_save(self.name_var.get(), self.folder_var.get(), self.port_var.get())
+            if error:
+                self.error_var.set(str(error))
+                return
+        self.destroy()
+
 
 class WebsitePage(BasePage):
     def __init__(self, master, app):
         super().__init__(master, app, "My website",
-                         "Shows a folder of web pages to other phones and computers "
+                         "Shows the web pages in your websites to other phones and computers "
                          "on your home network.")
-        self.server = be.WebsiteServer()
-        self.tunnel = be.Tunnel()
-        self.settings = be.website_settings()
+        self._servers = {}
         self._active_settings = None
+        self._active_settings_by_site = {}
+        self._addresses = {}
+        self._loading_site = False
+        self.sites = be.website_sites()
+        self._site_info = be.current_website()
+        self._current_site_id = self._site_info["id"]
+        self.server = self._server_for(self._current_site_id)
+        self.tunnel = be.Tunnel()
+        self.settings = be.website_settings(self._current_site_id)
         self._lines = queue.Queue()
         self._network_url = ""
         self._public_url = ""
         self._sharing = False
+        self.port_var = tk.StringVar(value=str(self._site_info["port"]))
+
+        sites_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
+        sites_card.grid(row=0, column=0, sticky="ew")
+        sites_card.columnconfigure(0, weight=1)
+        ttk.Label(sites_card, text="Websites", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(sites_card, text="Keep more than one website here, each with its own folder, "
+                  "port and lock down options. Choose a website to manage it below.",
+                  style="CardMuted.TLabel", wraplength=780, justify="left").grid(
+            row=1, column=0, sticky="w", pady=(2, 8))
+        self.sites_list = tk.Listbox(sites_card, height=4, font=FONT, activestyle="none",
+                                      exportselection=False)
+        self.sites_list.grid(row=2, column=0, sticky="ew")
+        self.sites_list.bind("<<ListboxSelect>>", lambda _event: self._site_chosen())
+        sites_buttons = ttk.Frame(sites_card, style="CardInner.TFrame")
+        sites_buttons.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.add_site_btn = ttk.Button(sites_buttons, text="Add website…",
+                                       command=self.add_site)
+        self.add_site_btn.grid(row=0, column=0)
+        self.edit_site_btn = ttk.Button(sites_buttons, text="Edit website…",
+                                        command=self.edit_site)
+        self.edit_site_btn.grid(row=0, column=1, padx=(8, 0))
+        self.remove_site_btn = ttk.Button(sites_buttons, text="Remove website",
+                                          command=self.remove_site)
+        self.remove_site_btn.grid(row=0, column=2, padx=(8, 0))
 
         row1 = ttk.Frame(self.body)
-        row1.grid(row=0, column=0, sticky="ew")
+        row1.grid(row=1, column=0, sticky="ew")
         ttk.Label(row1, text="Folder with my web pages:").grid(row=0, column=0)
         self.folder_var = self.app.site_folder
         self.folder_entry = ttk.Entry(row1, textvariable=self.folder_var)
@@ -3862,7 +3971,7 @@ class WebsitePage(BasePage):
         row1.columnconfigure(1, weight=1)
 
         row2 = ttk.Frame(self.body)
-        row2.grid(row=1, column=0, sticky="w", pady=(14, 0))
+        row2.grid(row=2, column=0, sticky="w", pady=(14, 0))
         self.start_btn = ttk.Button(row2, text="Start showing my website", style="Primary.TButton",
                                     command=self.start)
         self.start_btn.grid(row=0, column=0)
@@ -3877,9 +3986,8 @@ class WebsitePage(BasePage):
         self.copy_btn.grid(row=0, column=3, padx=(12, 0))
 
         row3 = ttk.Frame(self.body)
-        row3.grid(row=2, column=0, sticky="w", pady=(8, 0))
-        ttk.Label(row3, text="Port number (leave as 8000):").grid(row=0, column=0)
-        self.port_var = tk.StringVar(value="8000")
+        row3.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(row3, text="Port number:").grid(row=0, column=0)
         self.port_entry = ttk.Entry(row3, textvariable=self.port_var, width=8)
         self.port_entry.grid(row=0, column=1, padx=(10, 0))
 
@@ -3888,11 +3996,11 @@ class WebsitePage(BasePage):
             self.body, textvariable=self.address_var, font=("DejaVu Sans", 13, "bold"),
             bg="#ffffff", fg=TEXT, anchor="w", justify="left", padx=18, pady=14,
             wraplength=580, highlightthickness=1, highlightbackground=BORDER)
-        self.address_label.grid(row=3, column=0, sticky="ew", pady=(16, 0))
+        self.address_label.grid(row=4, column=0, sticky="ew", pady=(16, 0))
         self.address_label.grid_remove()
 
         row4 = ttk.Frame(self.body)
-        row4.grid(row=4, column=0, sticky="w", pady=(12, 0))
+        row4.grid(row=5, column=0, sticky="w", pady=(12, 0))
         self.share_btn = ttk.Button(row4, text="Share on the internet", style="Big.TButton",
                                     command=self.share, state="disabled")
         self.share_btn.grid(row=0, column=0)
@@ -3910,11 +4018,11 @@ class WebsitePage(BasePage):
             self.body, textvariable=self.public_var, font=FONT_BOLD,
             bg=STATUS_COLORS["ok"][0], fg=GREEN, anchor="w", justify="left", padx=18, pady=14,
             wraplength=580, highlightthickness=1, highlightbackground=STATUS_BORDERS["ok"])
-        self.public_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        self.public_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
         self.public_label.grid_remove()
 
         lock_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
-        lock_card.grid(row=6, column=0, sticky="ew", pady=(16, 0))
+        lock_card.grid(row=7, column=0, sticky="ew", pady=(16, 0))
         lock_card.columnconfigure(0, weight=1)
         ttk.Label(lock_card, text="Lock down", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w")
@@ -3977,7 +4085,7 @@ class WebsitePage(BasePage):
             row=6, column=0, sticky="w", pady=(10, 0))
 
         redirect_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
-        redirect_card.grid(row=7, column=0, sticky="ew", pady=(14, 0))
+        redirect_card.grid(row=8, column=0, sticky="ew", pady=(14, 0))
         for column in (1, 3):
             redirect_card.columnconfigure(column, weight=1)
         ttk.Label(redirect_card, text="Redirects", style="CardTitle.TLabel").grid(
@@ -4009,7 +4117,7 @@ class WebsitePage(BasePage):
         self._render_redirects()
 
         files_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 14))
-        files_card.grid(row=8, column=0, sticky="ew", pady=(16, 0))
+        files_card.grid(row=9, column=0, sticky="ew", pady=(16, 0))
         files_card.columnconfigure(0, weight=1)
         ttk.Label(files_card, text="Files", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w")
@@ -4026,28 +4134,30 @@ class WebsitePage(BasePage):
         self.add_folder_btn.grid(row=0, column=1, padx=(8, 0))
 
         backup_row = ttk.Frame(self.body)
-        backup_row.grid(row=9, column=0, sticky="w", pady=(14, 0))
+        backup_row.grid(row=10, column=0, sticky="w", pady=(14, 0))
         ttk.Button(backup_row, text="Back up my website and server…",
                    command=self._open_backups).grid(row=0, column=0)
         ttk.Label(backup_row, text="(one file with the web pages and the Minecraft world)",
                   style="Muted.TLabel").grid(row=0, column=1, padx=(10, 0))
 
         self.storage = StoragePanel(self.body, self._site_folder, "Storage for my website")
-        self.storage.grid(row=10, column=0, sticky="ew", pady=(16, 0))
+        self.storage.grid(row=11, column=0, sticky="ew", pady=(16, 0))
         self.traffic = TrafficPanel(self.body)
-        self.traffic.grid(row=11, column=0, sticky="ew", pady=(16, 0))
+        self.traffic.grid(row=12, column=0, sticky="ew", pady=(16, 0))
         self.visitors = RecentVisitorsPanel(self.body)
-        self.visitors.grid(row=12, column=0, sticky="ew", pady=(16, 0))
+        self.visitors.grid(row=13, column=0, sticky="ew", pady=(16, 0))
         self.site_visits = WebsiteVisitsPanel(self.body)
-        self.site_visits.grid(row=13, column=0, sticky="ew", pady=(16, 0))
+        self.site_visits.grid(row=14, column=0, sticky="ew", pady=(16, 0))
         self.files = WebsiteFilesPanel(self.body, self._site_folder, self.set_status)
-        self.files.grid(row=14, column=0, sticky="ew", pady=(16, 0))
+        self.files.grid(row=15, column=0, sticky="ew", pady=(16, 0))
         self.site_check = WebsiteCheckPanel(self.body, self._site_folder)
-        self.site_check.grid(row=15, column=0, sticky="ew", pady=(16, 0))
+        self.site_check.grid(row=16, column=0, sticky="ew", pady=(16, 0))
         self.folder_var.trace_add("write", lambda *_args: self.files.refresh())
+        self.folder_entry.bind("<FocusOut>", lambda _event: self._save_site_fields())
+        self.port_entry.bind("<FocusOut>", lambda _event: self._save_site_fields())
 
         service_card = ttk.Frame(self.body, style="Card.TFrame", padding=(18, 16))
-        service_card.grid(row=16, column=0, sticky="ew", pady=(14, 0))
+        service_card.grid(row=17, column=0, sticky="ew", pady=(14, 0))
         service_card.columnconfigure(0, weight=1)
         ttk.Label(service_card, text="Keep the website running on its own",
                   style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -4073,10 +4183,222 @@ class WebsitePage(BasePage):
             row=3, column=0, sticky="w", pady=(10, 0))
 
         self._service_state = be.website_service_state()
+        self._loading_site = True
+        try:
+            if self._site_info["folder"]:
+                self.folder_var.set(self._site_info["folder"])
+        finally:
+            self._loading_site = False
+        self._sync_settings_ui()
         self._refresh_lock_summary()
         self._show_stopped_status()
+        self._render_sites()
+        self._refresh_address()
         self.refresh_service()
         self.after(150, self._drain)
+
+    # ------------------------------------------------------------ websites list
+
+    def _server_for(self, site_id):
+        server = self._servers.get(site_id)
+        if server is None:
+            server = be.WebsiteServer()
+            self._servers[site_id] = server
+        return server
+
+    def _current_site(self):
+        for site in self.sites:
+            if site["id"] == self._current_site_id:
+                return site
+        return None
+
+    def _replace_site(self, updated):
+        for index, site in enumerate(self.sites):
+            if site["id"] == updated["id"]:
+                self.sites[index] = updated
+                break
+        self._render_sites()
+
+    def _site_running(self, site_id):
+        server = self._servers.get(site_id)
+        return bool(server is not None and server.running)
+
+    def _render_sites(self):
+        self.sites_list.delete(0, "end")
+        for site in self.sites:
+            running = " — running" if self._site_running(site["id"]) else ""
+            self.sites_list.insert(
+                "end", f"{site['name']} — port {site['port']} — {site['folder']}{running}")
+        for index, site in enumerate(self.sites):
+            if site["id"] == self._current_site_id:
+                self.sites_list.selection_set(index)
+                self.sites_list.see(index)
+                break
+
+    def _site_chosen(self):
+        selection = self.sites_list.curselection()
+        if not selection or selection[0] >= len(self.sites):
+            return
+        site_id = self.sites[selection[0]]["id"]
+        if site_id != self._current_site_id:
+            self._select_site(site_id)
+
+    def _select_site(self, site_id):
+        if site_id == self._current_site_id:
+            return
+        self._save_site_fields()
+        if self.tunnel.running:
+            self.stop_sharing()
+        try:
+            site = be.select_website(site_id)
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc), "warn")
+            self._render_sites()
+            return
+        self._current_site_id = site_id
+        self._site_info = site
+        self.server = self._server_for(site_id)
+        self.settings = be.website_settings(site_id)
+        self._active_settings = self._active_settings_by_site.get(site_id)
+        self._loading_site = True
+        try:
+            self.folder_var.set(site["folder"])
+            self.port_var.set(str(site["port"]))
+        finally:
+            self._loading_site = False
+        self.files._relative = ""
+        self.files.refresh()
+        self.storage.refresh()
+        self.site_check.reset()
+        self._sync_settings_ui()
+        self._refresh_lock_summary()
+        self._render_redirects()
+        self._refresh_address()
+        self._set_running(self.server.running)
+        if self.server.running:
+            if be.website_is_protected(self.settings):
+                self.set_status(f"Your website is running. {self._lock_summary()}", "ok", lock=True)
+            else:
+                self.set_status(
+                    f"Your website is running! Showing the folder {site['folder']}", "ok")
+        else:
+            self._show_stopped_status()
+        self.refresh_service()
+        self._render_sites()
+
+    def _sync_settings_ui(self):
+        self.no_listings_var.set(bool(self.settings.get("no_listings")))
+        self.headers_var.set(bool(self.settings.get("headers")))
+        self.local_only_var.set(bool(self.settings.get("local_only")))
+
+    def _save_site_fields(self):
+        """Keep the folder and port typed in the boxes on the chosen website."""
+        if self._loading_site:
+            return
+        site = self._current_site()
+        if site is None:
+            return
+        folder = self._site_folder()
+        try:
+            port = int(self.port_var.get().strip())
+        except ValueError:
+            port = site["port"]
+        if folder == site["folder"] and port == site["port"]:
+            return
+        try:
+            updated = be.update_website(site["id"], folder=folder, port=port)
+        except (ValueError, OSError):
+            return
+        self._replace_site(updated)
+
+    def _next_site_values(self):
+        used_ports = {site["port"] for site in self.sites}
+        port = be.WEBSITE_DEFAULT_PORT
+        while port in used_ports:
+            port += 1
+        base = os.path.join(os.path.expanduser("~"), "Sites")
+        index = len(self.sites) + 1
+        folder = os.path.join(base, f"website-{index}")
+        while any(site["folder"] == folder for site in self.sites):
+            index += 1
+            folder = os.path.join(base, f"website-{index}")
+        return folder, port
+
+    def add_site(self):
+        folder, port = self._next_site_values()
+        WebsiteEditDialog(self, "Add a website", name=f"Website {len(self.sites) + 1}",
+                          folder=folder, port=port, on_save=self._add_site_from_dialog)
+
+    def _add_site_from_dialog(self, name, folder, port):
+        try:
+            site = be.add_website(name, folder, port)
+        except (ValueError, OSError) as exc:
+            return str(exc)
+        self.sites = be.website_sites()
+        self._select_site(site["id"])
+        self.set_status(
+            f"Added the website “{site['name']}” in {site['folder']} on port {site['port']}.",
+            "ok")
+        return None
+
+    def edit_site(self):
+        self._save_site_fields()
+        site = self._current_site()
+        if site is None:
+            return
+        if self.server.running or self._service_serves(site):
+            self.set_status("Stop this website first (press “Stop”), then edit it.", "warn")
+            return
+        WebsiteEditDialog(self, "Edit website", name=site["name"], folder=site["folder"],
+                          port=site["port"], on_save=self._edit_site_from_dialog)
+
+    def _edit_site_from_dialog(self, name, folder, port):
+        try:
+            updated = be.update_website(self._current_site_id, name=name, folder=folder,
+                                        port=port)
+        except (ValueError, OSError) as exc:
+            return str(exc)
+        self._site_info = updated
+        self._loading_site = True
+        try:
+            self.folder_var.set(updated["folder"])
+            self.port_var.set(str(updated["port"]))
+        finally:
+            self._loading_site = False
+        self._replace_site(updated)
+        self.files.refresh()
+        self.storage.refresh()
+        self.set_status(f"Saved the website “{updated['name']}”.", "ok")
+        return None
+
+    def remove_site(self):
+        site = self._current_site()
+        if site is None:
+            return
+        if len(self.sites) <= 1:
+            self.set_status(
+                "Keep at least one website. You can change its name, folder and port instead.",
+                "warn")
+            return
+        if self.server.running or self._service_serves(site):
+            self.set_status("Stop this website first (press “Stop”), then remove it.", "warn")
+            return
+        if not messagebox.askyesno(
+                "Remove this website?",
+                f"Remove “{site['name']}” from the list of websites?\n\n"
+                "Its web pages folder and the files in it are not deleted.", parent=self):
+            return
+        try:
+            remaining = be.remove_website(site["id"])
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc), "warn")
+            return
+        self.sites = remaining
+        self._current_site_id = ""
+        current = be.current_website()
+        self._select_site(current["id"])
+        self.set_status(f"Removed the website “{site['name']}”. Its folder was left as it is.",
+                        "ok")
 
     def _site_folder(self):
         return os.path.expanduser(self.folder_var.get().strip() or "~")
@@ -4098,6 +4420,7 @@ class WebsitePage(BasePage):
         chosen = filedialog.askdirectory(initialdir=initial, title="Choose a folder with web pages")
         if chosen:
             self.folder_var.set(chosen)
+            self._save_site_fields()
 
     def add_files(self):
         initial = self._site_folder()
@@ -4187,9 +4510,12 @@ class WebsitePage(BasePage):
             "the Files list has been refreshed.", "bad")
 
     def start(self):
-        if self.server.running:
+        server = self._server_for(self._current_site_id)
+        self.server = server
+        if server.running:
             return
-        if self._service_state == "running":
+        site = self._current_site()
+        if self._service_state == "running" and self._service_serves(site):
             self.set_status("Your website is already running by itself (the background service). "
                             "Press “Stop” to stop it.", "info")
             return
@@ -4200,23 +4526,28 @@ class WebsitePage(BasePage):
         except ValueError:
             self.set_status("Please type a port number such as 8000.", "bad")
             return
-        self.settings = be.website_settings()
+        if site is not None:
+            try:
+                updated = be.update_website(site["id"], folder=folder, port=port)
+            except (ValueError, OSError) as exc:
+                self.set_status(str(exc), "warn")
+                return
+            self._replace_site(updated)
+            self._site_info = updated
+            folder = updated["folder"]
+        self.settings = be.website_settings(self._current_site_id)
         try:
-            folder = self.server.start(folder, port, self._lines.put, settings=self.settings)
+            folder = server.start(folder, port, self._lines.put, settings=self.settings)
         except Exception as exc:
             self.set_status(f"The website could not be started: {exc}", "bad")
             return
         self._set_running(True)
         self._active_settings = self.settings
+        self._active_settings_by_site[self._current_site_id] = self.settings
         local = f"http://{self._site_host()}:{port}/"
-        self._network_url = f"http://{be.lan_address()}:{port}/"
-        if self.settings.get("local_only"):
-            self.address_var.set(f"Open your website at:\n{self._network_url}\n\n"
-                                 "It only answers on your home network.")
-        else:
-            self.address_var.set(f"On this computer, open:\n{local}\n\n"
-                                 f"On other devices at home, open:\n{self._network_url}")
-        self.address_label.grid()
+        self._addresses[self._current_site_id] = {
+            "local": local, "network": f"http://{be.lan_address()}:{port}/"}
+        self._refresh_address()
         if be.website_is_protected(self.settings):
             self.set_status(f"Your website is running. {self._lock_summary()}", "ok", lock=True)
         else:
@@ -4226,34 +4557,78 @@ class WebsitePage(BasePage):
         self.log.append(f"Network address: {self._network_url}")
         for part in self._lock_doors() + self._lock_extras():
             self.log.append(f"Lock down: {part}")
+        self._render_sites()
         self.app.findings["website"] = "on"
 
     def stop(self):
-        if self._service_state == "running" and not self.server.running:
+        site = self._current_site()
+        if (self._service_state == "running" and not self.server.running
+                and self._service_serves(site)):
             self._stop_service_site()
             return
         if self.tunnel.running:
             self.stop_sharing()
-        self.server.stop()
+        if self.server.running:
+            self.server.stop()
         self._active_settings = None
+        self._active_settings_by_site.pop(self._current_site_id, None)
+        self._addresses.pop(self._current_site_id, None)
         self._set_running(False)
-        self.address_label.grid_remove()
         self._network_url = ""
+        self.address_var.set("")
+        self.address_label.grid_remove()
         self._show_stopped_status()
         self.log.append("Website stopped.")
-        self.app.findings["website"] = "off"
+        self._render_sites()
         self.refresh_service()
+
+    def _refresh_address(self):
+        """Show the address of the chosen website while it runs, or hide the address box."""
+        info = self._addresses.get(self._current_site_id)
+        if not (self.server.running and info):
+            self._network_url = ""
+            self.address_var.set("")
+            self.address_label.grid_remove()
+            return
+        local, network = info["local"], info["network"]
+        self._network_url = network
+        settings = self._active_settings or self.settings
+        if settings.get("local_only"):
+            self.address_var.set(f"Open your website at:\n{network}\n\n"
+                                 "It only answers on your home network.")
+        else:
+            self.address_var.set(f"On this computer, open:\n{local}\n\n"
+                                 f"On other devices at home, open:\n{network}")
+        self.address_label.grid()
 
     # ------------------------------------------- keep the website running on its own
 
+    def _service_serves(self, site):
+        """Whether the background service shows this website (its folder and port)."""
+        if self._service_state == "not installed":
+            return False
+        info = be.website_service_info()
+        if info is None or site is None:
+            return True
+        folder = os.path.abspath(os.path.expanduser(site["folder"]))
+        return (os.path.abspath(os.path.expanduser(info["folder"])) == folder
+                and int(info["port"]) == int(site["port"]))
+
     def _serving(self):
-        """Whether your website can be opened now: from this page, or by the service."""
-        return self.server.running or self._service_state == "running"
+        """Whether the chosen website can be opened now: from this page or by the service."""
+        return self.server.running or (self._service_state == "running"
+                                       and self._service_serves(self._current_site()))
+
+    def _any_serving(self):
+        """Whether any website is running, from this page or by the background service."""
+        return (any(server.running for server in self._servers.values())
+                or self._service_state == "running")
 
     def refresh_service(self):
         """Read whether the background service is set up and running, and say so in plain words."""
         self._service_state = be.website_service_state()
         info = be.website_service_info() if self._service_state != "not installed" else None
+        service_here = self._service_serves(self._current_site())
         port = f" for port {info['port']}" if info else ""
         if self._service_state == "not installed":
             self.service_var.set(
@@ -4261,19 +4636,26 @@ class WebsitePage(BasePage):
                 "website by itself after the computer starts, and to start it again if it "
                 "stops unexpectedly.")
         elif self._service_state == "running":
-            self.service_var.set(f"The background service is set up{port} and your website is "
-                                 "running.")
-        else:
+            if service_here:
+                self.service_var.set(f"The background service is set up{port} and your website is "
+                                     "running.")
+            else:
+                self.service_var.set(f"The background service is set up{port} for another "
+                                     "website. This website is not running by itself.")
+        elif service_here:
             self.service_var.set(f"The background service is set up{port}, but your website is "
                                  "stopped.")
+        else:
+            self.service_var.set(f"The background service is set up{port} for another website.")
         self._set_running(self.server.running)
-        if self._service_state == "running" and not self.server.running:
+        if self._service_state == "running" and service_here and not self.server.running:
             self.start_btn.state(["disabled"])
             self.stop_btn.state(["!disabled"])
         self.service_remove_btn.state(
-            ["!disabled"] if self._service_state != "not installed" and not self._serving()
+            ["!disabled"] if self._service_state != "not installed" and not self._any_serving()
             else ["disabled"])
-        self.app.findings["website"] = "on" if self._serving() else "off"
+        self.app.findings["website"] = "on" if self._any_serving() else "off"
+        self._render_sites()
 
     def install_service(self):
         if self._serving():
@@ -4294,7 +4676,7 @@ class WebsitePage(BasePage):
         self.after(3000, self.refresh_service)
 
     def remove_service(self):
-        if self._serving():
+        if self._any_serving():
             self.set_status("Stop the website first (press “Stop”), then remove the service.",
                             "warn")
             return
@@ -4422,7 +4804,7 @@ class WebsitePage(BasePage):
         self.settings["no_listings"] = self.no_listings_var.get()
         self.settings["headers"] = self.headers_var.get()
         self.settings["local_only"] = self.local_only_var.get()
-        self.settings = be.save_website_settings(self.settings)
+        self.settings = be.save_website_settings(self.settings, self._current_site_id)
         self._refresh_lock_summary()
         if self.server.running:
             self._lock_changed_status("Lock down is saved. It applies the next time you press "
@@ -4455,7 +4837,8 @@ class WebsitePage(BasePage):
         redirects.append({"old": self.redirect_old_var.get().strip(),
                           "new": self.redirect_new_var.get().strip()})
         try:
-            self.settings = be.save_website_settings({**self.settings, "redirects": redirects})
+            self.settings = be.save_website_settings({**self.settings, "redirects": redirects},
+                                                     self._current_site_id)
         except (ValueError, OSError) as exc:
             self.set_status(str(exc), "warn")
             return
@@ -4471,7 +4854,8 @@ class WebsitePage(BasePage):
             return
         redirects.pop(index)
         try:
-            self.settings = be.save_website_settings({**self.settings, "redirects": redirects})
+            self.settings = be.save_website_settings({**self.settings, "redirects": redirects},
+                                                     self._current_site_id)
         except (ValueError, OSError) as exc:
             self.set_status(str(exc), "warn")
             return
@@ -4481,7 +4865,8 @@ class WebsitePage(BasePage):
 
     def add_login(self):
         try:
-            self.settings = be.add_website_login(self.user_var.get(), self.password_var.get())
+            self.settings = be.add_website_login(self.user_var.get(), self.password_var.get(),
+                                                 self._current_site_id)
         except ValueError as exc:
             self.set_status(str(exc), "warn")
             return
@@ -4502,7 +4887,7 @@ class WebsitePage(BasePage):
                 f"Remove “{name}” from the list of people who may enter?\n\n"
                 "Their password stops working the next time you start the website."):
             return
-        self.settings = be.remove_website_login(name)
+        self.settings = be.remove_website_login(name, self._current_site_id)
         self.password_var.set("")
         self._refresh_lock_summary()
         self._lock_changed_status(f"“{name}” is removed. That login no longer works.")
@@ -4582,9 +4967,11 @@ class WebsitePage(BasePage):
     def close(self):
         if self.tunnel.running:
             self.tunnel.stop()
-        if self.server.running:
-            self.server.stop()
+        for server in self._servers.values():
+            if server.running:
+                server.stop()
         self._active_settings = None
+        self._addresses.clear()
 
     def _set_running(self, running):
         self.start_btn.state(["disabled"] if running else ["!disabled"])
@@ -8202,6 +8589,12 @@ class App(tk.Tk):
 
     def _save_folders(self):
         self._folder_save = None
+        website = self.pages.get("website")
+        if website is not None:
+            try:
+                website._save_site_fields()
+            except Exception:
+                pass
         try:
             be.save_folders(self.site_folder.get().strip(),
                             self.server_folder.get().strip())
@@ -8211,7 +8604,8 @@ class App(tk.Tk):
     def _on_close(self):
         if self._folder_save is not None:
             self.after_cancel(self._folder_save)
-            self._save_folders()
+            self._folder_save = None
+        self._save_folders()
         self._save_window()
         self.pages["website"].close()
         self.pages["server"].close()
@@ -8266,7 +8660,7 @@ def run_website_cli(argv):
         return 2
     server = be.WebsiteServer()
     try:
-        folder = server.start(folder, port, say)
+        folder = server.start(folder, port, say, settings=be.website_settings_for(folder, port))
     except Exception as exc:
         print(f"The website could not be started: {exc}", flush=True)
         return 1
